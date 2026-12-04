@@ -1,0 +1,203 @@
+name: Prerelease & Dev Docker
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: prerelease-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-frontend:
+    name: Test & Build Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install & Test Frontend
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go Race Tests
+        run: go test -race -v ./...
+
+      - name: Upload Embedded Frontend Dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 1
+
+  build-prerelease:
+    name: Build & Upload Dev Binaries
+    needs: test-and-frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download Frontend Dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Cross-Compile Dev Binaries
+        id: build
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          VERSION="dev-${SHORT_SHA}"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+
+          targets=(
+            "linux amd64 tar.gz"
+            "linux arm64 tar.gz"
+            "windows amd64 zip"
+            "windows arm64 zip"
+            "darwin amd64 tar.gz"
+            "darwin arm64 tar.gz"
+          )
+
+          for entry in "${targets[@]}"; do
+            read -r goos goarch ext <<< "$entry"
+            bin="star-message"
+            if [ "$goos" = "windows" ]; then
+              bin="star-message.exe"
+            fi
+
+            stage="$(mktemp -d)"
+            echo "Building ${goos}/${goarch} (${VERSION})..."
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+              -o "${stage}/${bin}" ./cmd/star-message
+
+            cp config.example.json README.md "${stage}/"
+
+            # Stable filenames so the rolling nightly pre-release cleanly replaces previous assets.
+            archive="star-message-dev-${goos}-${goarch}.${ext}"
+            if [ "$ext" = "zip" ]; then
+              (cd "$stage" && zip -q -r "${GITHUB_WORKSPACE}/dist/${archive}" .)
+            else
+              tar -C "$stage" -czf "dist/${archive}" .
+            fi
+            rm -rf "$stage"
+          done
+
+          (cd dist && sha256sum * > checksums.txt)
+          ls -lh dist/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: star-message-${{ steps.build.outputs.version }}
+          path: dist/
+          retention-days: 14
+
+      - name: Move Rolling Nightly Tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "${GITHUB_SHA}"
+          git push -f origin nightly
+
+      - name: Publish Rolling Nightly Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: "Nightly Build (${{ steps.build.outputs.version }})"
+          body: |
+            Commit: `${{ github.sha }}`
+            Branch: `${{ github.ref_name }}`
+            Docker: `ghcr.io/staredge-studio/star-message:dev` / `ghcr.io/staredge-studio/star-message:sha-${{ steps.build.outputs.short_sha }}`
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/*
+
+  docker-dev:
+    name: Build & Push Dev Docker (GHCR)
+    needs: test-and-frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=dev
+            type=ref,event=branch
+            type=sha,prefix=sha-
+
+      - name: Short SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Push Multi-Arch Dev Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=dev-${{ steps.sha.outputs.short }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

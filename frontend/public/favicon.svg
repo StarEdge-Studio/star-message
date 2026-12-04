@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sm-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A5C46"/>
+      <stop offset="58%" stop-color="#27795C"/>
+      <stop offset="100%" stop-color="#3E9470"/>
+    </linearGradient>
+    <linearGradient id="sm-star" x1="20" y1="16" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#D4F5E5"/>
+    </linearGradient>
+    <linearGradient id="sm-glint" x1="40" y1="14" x2="50" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD2BD"/>
+      <stop offset="100%" stop-color="#E47A57"/>
+    </linearGradient>
+  </defs>
+  <!-- Expressive M3E Squircle -->
+  <rect x="4" y="4" width="56" height="56" rx="18" fill="url(#sm-bg)"/>
+  <!-- Subtle inner speech-seal contour -->
+  <path d="M16 26C16 18.8 22.8 14 31.5 14C40.6 14 48 19.6 48 27.6C48 35.6 40.6 41.2 31.5 41.2C28.8 41.2 26.2 40.7 24 39.8L17.4 45.2C16.5 45.9 15.2 45.1 15.5 44L17.2 37.6C16.4 34.4 16 30.8 16 26Z" fill="#FFFFFF" fill-opacity="0.14"/>
+  <!-- Luminous 4-Pointed Star (Star Message Core) -->
+  <path d="M31.5 16.5C32.4 23.8 35.2 26.6 42.5 27.5C35.2 28.4 32.4 31.2 31.5 38.5C30.6 31.2 27.8 28.4 20.5 27.5C27.8 26.6 30.6 23.8 31.5 16.5Z" fill="url(#sm-star)"/>
+  <!-- Warm Terracotta Accent Sparkle -->
+  <circle cx="44.5" cy="18.5" r="3.4" fill="url(#sm-glint)"/>
+</svg>

@@ -1,0 +1,20 @@
+{
+  "addr": ":8443",
+  "admin_path": "",
+  "admin_secret": "",
+  "tls_cert": "",
+  "tls_key": "",
+  "oidc": {
+    "enabled": false,
+    "provider_name": "SSO",
+    "issuer_url": "https://accounts.example.com",
+    "client_id": "star-message-client-id",
+    "client_secret": "star-message-client-secret",
+    "redirect_url": "",
+    "scopes": ["openid", "profile", "email"],
+    "allowed_subs": [
+      "replace-with-admin-oidc-sub"
+    ],
+    "session_ttl_seconds": 28800
+  }
+}

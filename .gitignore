@@ -1,0 +1,18 @@
+# Build artifacts & local secrets
+/star-message
+/star-message.exe
+*.exe~
+/config.json
+/config.json.tmp
+/dist/
+web/dist/*
+!web/dist/.gitkeep
+
+# Frontend dependencies
+frontend/node_modules/
+frontend/.vite/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
