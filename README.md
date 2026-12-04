@@ -17,16 +17,22 @@
 镜像发布在 GitHub Container Registry（支持 `linux/amd64` 与 `linux/arm64`）：
 
 ```bash
+mkdir -p ./data
+
 # 正式版
 docker run -d --name star-message \
+  --user "$(id -u):$(id -g)" \
   -p 8443:8443 \
   -v $(pwd)/data:/data \
+  --restart=unless-stopped \
   ghcr.io/staredge-studio/star-message:latest
 
 # 最新 commit 测试版
 docker run -d --name star-message-dev \
+  --user "$(id -u):$(id -g)" \
   -p 8443:8443 \
   -v $(pwd)/data:/data \
+  --restart=unless-stopped \
   ghcr.io/staredge-studio/star-message:dev
 ```
 
