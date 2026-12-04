@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import type { ParticipantRole, SessionCryptoStats } from '../crypto/session';
 import type { RoomConfig } from '../net/client';
 import { M3E_THEMES, type ThemeId } from '../theme/palettes';
@@ -15,6 +15,7 @@ import {
   IconShield,
   IconWave,
 } from './Icons';
+import { FloatingScrollbar } from './FloatingScrollbar';
 import { ThemePicker } from './ThemePicker';
 
 interface SecuritySheetProps {
@@ -42,12 +43,16 @@ interface SecuritySheetProps {
 }
 
 export const SecuritySheet: React.FC<SecuritySheetProps> = (props) => {
+  const railScrollRef = useRef<HTMLDivElement | null>(null);
   const content = <SecuritySheetContent {...props} />;
 
   return (
     <>
-      <aside className="inspector-rail" aria-label="会话设置">
-        {content}
+      <aside className="inspector-rail scroll-area-shell" aria-label="会话设置">
+        <div ref={railScrollRef} className="inspector-rail-scroll custom-scroll-hide">
+          {content}
+        </div>
+        <FloatingScrollbar scrollRef={railScrollRef} />
       </aside>
 
       {props.mobileOpen && (

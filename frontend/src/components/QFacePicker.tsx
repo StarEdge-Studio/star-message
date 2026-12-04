@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { QFACE_LIST, type QFaceDef } from '../qface/registry';
+import { FloatingScrollbar } from './FloatingScrollbar';
 
 interface QFacePickerProps {
   open: boolean;
@@ -9,6 +10,7 @@ interface QFacePickerProps {
 
 export const QFacePicker: React.FC<QFacePickerProps> = ({ open, onSelect, onClose }) => {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -34,23 +36,26 @@ export const QFacePicker: React.FC<QFacePickerProps> = ({ open, onSelect, onClos
   if (!open) return null;
 
   return (
-    <div ref={panelRef} className="qface-picker" role="dialog" aria-label="表情面板">
-      <div className="qface-picker-grid">
-        {QFACE_LIST.map((face) => (
-          <button
-            key={face.id}
-            type="button"
-            className="qface-cell"
-            title={`${face.name}  /${face.code}`}
-            aria-label={`${face.name} /${face.code}`}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => onSelect(face)}
-          >
-            <img src={face.url} alt={face.name} loading="lazy" className="qface-cell-img" />
-            <span className="qface-cell-name">{face.name}</span>
-          </button>
-        ))}
+    <div ref={panelRef} className="qface-picker scroll-area-shell" role="dialog" aria-label="表情面板">
+      <div ref={scrollRef} className="qface-picker-scroll custom-scroll-hide">
+        <div className="qface-picker-grid">
+          {QFACE_LIST.map((face) => (
+            <button
+              key={face.id}
+              type="button"
+              className="qface-cell"
+              title={`${face.name}  /${face.code}`}
+              aria-label={`${face.name} /${face.code}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSelect(face)}
+            >
+              <img src={face.url} alt={face.name} loading="lazy" className="qface-cell-img" />
+              <span className="qface-cell-name">{face.name}</span>
+            </button>
+          ))}
+        </div>
       </div>
+      <FloatingScrollbar scrollRef={scrollRef} />
     </div>
   );
 };

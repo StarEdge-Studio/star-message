@@ -14,6 +14,7 @@ import {
   type ThemeId,
 } from '../theme/palettes';
 import { BrandLogo } from './BrandLogo';
+import { OverlayScrollBox } from './FloatingScrollbar';
 import {
   IconAttach,
   IconBell,
@@ -488,7 +489,7 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
 
           {/* Waiting Room (Admin before Guest joins) */}
           {snap.role === 'admin' && snap.roomState === 'WAITING_GUEST' ? (
-            <div className="waiting-wrap">
+            <OverlayScrollBox scrollClassName="waiting-wrap">
               <div className="waiting-card m3e-card-elevated">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
                   <span className="m3e-pill m3e-pill-tertiary">等待加入</span>
@@ -557,7 +558,7 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
 
                 <ThemePicker value={snap.themeId} onChange={handleAdminThemeChange} columns={3} />
               </div>
-            </div>
+            </OverlayScrollBox>
           ) : (
             <>
               {/* Compact SAS Verification Bar */}
@@ -594,9 +595,9 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
               )}
 
               {/* Message Stream */}
-              <div
-                ref={messagesScrollRef}
-                className="messages-scroll"
+              <OverlayScrollBox
+                scrollRef={messagesScrollRef}
+                scrollClassName="messages-scroll"
                 onScroll={handleMessagesScroll}
               >
                 <div ref={messagesInnerRef} className="messages-inner">
@@ -780,7 +781,7 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                   })}
                   <div ref={scrollBottomRef} />
                 </div>
-              </div>
+              </OverlayScrollBox>
 
               {/* Floating Composer */}
               <div className="composer-wrap">

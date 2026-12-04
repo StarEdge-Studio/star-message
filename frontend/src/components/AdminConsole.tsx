@@ -22,6 +22,7 @@ import {
 } from '../theme/palettes';
 import { BrandLogo } from './BrandLogo';
 import { ChatRoom } from './ChatRoom';
+import { OverlayScrollBox } from './FloatingScrollbar';
 import {
   IconClock,
   IconClose,
@@ -486,7 +487,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
         </button>
       </div>
 
-      <div className="conv-list">
+      <OverlayScrollBox scrollClassName="conv-list">
         {controllers.length > 0 && (
           <>
             <div className="conv-section-label">进行中（{controllers.length}）</div>
@@ -549,7 +550,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             })}
           </>
         )}
-      </div>
+      </OverlayScrollBox>
 
       <div className="conv-rail-footer">
         <button
@@ -654,7 +655,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
               </button>
             </header>
 
-            <div className="create-stage-scroll">
+            <OverlayScrollBox scrollClassName="create-stage-scroll">
               <div className="create-stage-inner">
                 <section className="m3e-card-elevated">
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
@@ -805,7 +806,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
                   </button>
                 </section>
               </div>
-            </div>
+            </OverlayScrollBox>
           </>
         )}
       </div>
