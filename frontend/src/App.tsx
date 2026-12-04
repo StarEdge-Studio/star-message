@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminConsole } from './components/AdminConsole';
 import { BrandLogo } from './components/BrandLogo';
 import { ChatRoom } from './components/ChatRoom';
@@ -7,6 +7,12 @@ import { IconMoon, IconSun } from './components/Icons';
 import { InviteLanding } from './components/InviteLanding';
 import { StarPQCSession } from './crypto/session';
 import { claimInviteAPI } from './net/client';
+import {
+  clearUnreadTitleAndNotifications,
+  emitPrivacyNotification,
+  getInitialNotificationEnabled,
+  requestEnableNotifications,
+} from './net/notify';
 import { ChatSessionController } from './net/sessionController';
 import {
   ADMIN_THEME_ID,
@@ -78,6 +84,9 @@ function detectInitialColorMode(): ColorMode {
 export const App: React.FC = () => {
   const [colorMode, setColorMode] = useState<ColorMode>(detectInitialColorMode);
   const [toast, setToast] = useState<string | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(getInitialNotificationEnabled);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
 
   const [adminEntry] = useState<AdminEntryInfo | null>(() => detectAdminConsoleEntry());
   const [initialInvite] = useState<ParsedInviteFragment | null>(() => consumeInitialInviteFromHash());
@@ -136,6 +145,25 @@ export const App: React.FC = () => {
     setColorMode((m) => (m === 'dark' ? 'light' : 'dark'));
   }, []);
 
+  const handleToggleNotifications = useCallback(() => {
+    if (notificationsEnabledRef.current) {
+      setNotificationsEnabled(false);
+      clearUnreadTitleAndNotifications();
+      showToast('已关闭新消息通知');
+      return;
+    }
+    void requestEnableNotifications().then((res) => {
+      if (res.ok) {
+        setNotificationsEnabled(true);
+        showToast('已开启浏览器通知（仅提示有新消息）');
+      } else if (res.reason === 'denied') {
+        showToast('通知权限已被拦截，请在浏览器站点设置中允许');
+      } else {
+        showToast('当前环境不支持浏览器系统通知');
+      }
+    });
+  }, [showToast]);
+
   const handleGuestConfirmJoin = useCallback(async () => {
     if (publicScreen.kind !== 'invite' || joiningInvite) return;
     setJoiningInvite(true);
@@ -165,6 +193,9 @@ export const App: React.FC = () => {
           setPublicScreen({ kind: 'destroyed', reason });
         },
         onNotice: showToast,
+        onIncomingActivity: (_rid, isViewed) => {
+          emitPrivacyNotification(notificationsEnabledRef.current, isViewed);
+        },
       });
 
       setPublicScreen({ kind: 'guest_chat', controller });
@@ -190,6 +221,8 @@ export const App: React.FC = () => {
           initialProviderName={adminEntry.providerName}
           colorMode={colorMode}
           onToggleColorMode={toggleColorMode}
+          notificationsEnabled={notificationsEnabled}
+          onToggleNotifications={handleToggleNotifications}
           onActiveThemeChange={setActiveThemeId}
           onToast={showToast}
         />
@@ -244,6 +277,8 @@ export const App: React.FC = () => {
               controller={publicScreen.controller}
               colorMode={colorMode}
               onToggleColorMode={toggleColorMode}
+              notificationsEnabled={notificationsEnabled}
+              onToggleNotifications={handleToggleNotifications}
               onToast={showToast}
             />
           </div>

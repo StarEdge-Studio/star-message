@@ -203,3 +203,35 @@ export const IconMenu: React.FC<IconProps> = ({ size = 18, className }) => (
     <path d="M4 7h16M4 12h16M4 17h16" />
   </svg>
 );
+
+export const IconBell: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M6 10a6 6 0 0 1 12 0c0 3.4 1.2 5 2 6H4c.8-1 2-2.6 2-6Z" />
+    <path d="M9.6 19a2.6 2.6 0 0 0 4.8 0" />
+  </svg>
+);
+
+export const IconBellOff: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M3.5 3.5 20.5 20.5" />
+    <path d="M8.7 5.2A6 6 0 0 1 18 10c0 2.1.5 3.6 1 4.6" />
+    <path d="M6.2 8.7A6 6 0 0 0 6 10c0 3.4-1.2 5-2 6h11.5" />
+    <path d="M9.6 19a2.6 2.6 0 0 0 4.8 0" />
+  </svg>
+);
+
+export const IconReply: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M9.5 7 4.5 11.5 9.5 16" />
+    <path d="M5 11.5h8.5a6 6 0 0 1 6 6v1" />
+  </svg>
+);
+
+export const IconSmile: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="9" cy="10" r="1" fill="currentColor" stroke="none" />
+    <circle cx="15" cy="10" r="1" fill="currentColor" stroke="none" />
+    <path d="M8.5 14.5a4.2 4.2 0 0 0 7 0" />
+  </svg>
+);

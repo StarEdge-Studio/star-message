@@ -124,6 +124,7 @@ func TestHiddenAdminPathIsolation(t *testing.T) {
 		"index.html":          {Data: []byte(`<!doctype html><html><head><title>Star</title></head><body></body></html>`)},
 		"favicon.svg":         {Data: []byte(`<svg></svg>`)},
 		"assets/app-abc12.js": {Data: []byte(`console.log("ok")`)},
+		"qface/277.png":       {Data: []byte{0x89, 0x50, 0x4e, 0x47}},
 	}
 	ts := httptest.NewServer(New(a, nil, mgr, fakeStatic, testAdminPath).Handler())
 	defer ts.Close()
@@ -203,6 +204,18 @@ func TestHiddenAdminPathIsolation(t *testing.T) {
 		assetResp.Header.Get("CDN-Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Fatalf("unexpected asset cache headers: CC=%q CDN=%q Pragma=%q",
 			assetResp.Header.Get("Cache-Control"), assetResp.Header.Get("CDN-Cache-Control"), assetResp.Header.Get("Pragma"))
+	}
+
+	qfaceResp, err := http.Get(ts.URL + "/qface/277.png")
+	if err != nil {
+		t.Fatalf("GET /qface/277.png: %v", err)
+	}
+	qfaceResp.Body.Close()
+	if qfaceResp.StatusCode != http.StatusOK ||
+		qfaceResp.Header.Get("Pragma") != "" ||
+		qfaceResp.Header.Get("CDN-Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("unexpected qface response: status=%d CDN=%q Pragma=%q",
+			qfaceResp.StatusCode, qfaceResp.Header.Get("CDN-Cache-Control"), qfaceResp.Header.Get("Pragma"))
 	}
 }
 

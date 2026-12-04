@@ -11,6 +11,7 @@ import {
   type RoomConfig,
   type RoomSummary,
 } from '../net/client';
+import { emitPrivacyNotification } from '../net/notify';
 import { ChatSessionController } from '../net/sessionController';
 import {
   ADMIN_THEME_ID,
@@ -43,6 +44,8 @@ interface AdminConsoleProps {
   initialProviderName: string;
   colorMode: ColorMode;
   onToggleColorMode: () => void;
+  notificationsEnabled: boolean;
+  onToggleNotifications: () => void;
   onActiveThemeChange: (themeId: ThemeId) => void;
   onToast: (msg: string) => void;
 }
@@ -79,9 +82,13 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
   initialProviderName,
   colorMode,
   onToggleColorMode,
+  notificationsEnabled,
+  onToggleNotifications,
   onActiveThemeChange,
   onToast,
 }) => {
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
   const [authMode, setAuthMode] = useState<'secret' | 'oidc'>(initialAuthMode);
   const [providerName, setProviderName] = useState(initialProviderName);
   const [oidcUser, setOidcUser] = useState<{ subject: string; displayName: string } | null>(null);
@@ -322,6 +329,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
           void refreshServerRooms();
         },
         onNotice: onToast,
+        onIncomingActivity: (rid, isViewed) => {
+          emitPrivacyNotification(notificationsEnabledRef.current, isViewed, () => {
+            setSelectedRoomId(rid);
+          });
+        },
       });
 
       setControllers((prev) => [controller, ...prev]);
@@ -603,6 +615,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({
             controller={activeController}
             colorMode={colorMode}
             onToggleColorMode={onToggleColorMode}
+            notificationsEnabled={notificationsEnabled}
+            onToggleNotifications={onToggleNotifications}
             onToast={onToast}
             onOpenMobileDrawer={() => setMobileDrawerOpen(true)}
             totalUnreadOthers={totalUnreadOthers}

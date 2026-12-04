@@ -975,7 +975,6 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  scroll-behavior: smooth;
 }
 
 .messages-inner {
@@ -1003,6 +1002,148 @@ a:focus-visible {
   flex-direction: column;
   max-width: min(78%, 540px);
   animation: m3eBubbleIn 240ms var(--m3e-spring-spatial);
+}
+
+.msg-bubble-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.msg-row.self .msg-bubble-line {
+  flex-direction: row-reverse;
+}
+
+.msg-reply-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--md-surface-high);
+  color: var(--md-on-surface-variant);
+  cursor: pointer;
+  appearance: none;
+  opacity: 0;
+  transition: opacity 150ms var(--m3e-standard), transform 160ms var(--m3e-spring-fast), background-color 150ms;
+}
+
+.msg-row:hover .msg-reply-btn,
+.msg-row:focus-within .msg-reply-btn {
+  opacity: 1;
+}
+
+.msg-reply-btn:hover {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.msg-reply-btn:active {
+  transform: scale(0.92);
+}
+
+@media (hover: none) {
+  .msg-reply-btn {
+    opacity: 0.72;
+  }
+}
+
+/* Quoted message snippet inside bubble */
+.msg-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border: none;
+  border-radius: 12px;
+  border-left: 3px solid var(--md-primary);
+  background: var(--md-surface-container);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  transition: filter 150ms var(--m3e-standard), transform 150ms var(--m3e-spring-fast);
+}
+
+.msg-quote:hover {
+  filter: brightness(0.96);
+}
+
+.msg-quote:active {
+  transform: scale(0.99);
+}
+
+.msg-row.self .msg-quote {
+  background: rgba(255, 255, 255, 0.14);
+  border-left-color: rgba(255, 255, 255, 0.78);
+}
+
+.msg-row.self .msg-quote:hover {
+  filter: brightness(1.08);
+}
+
+.msg-quote-sender {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.88;
+}
+
+.msg-quote-text {
+  font-size: 0.8rem;
+  line-height: 1.38;
+  opacity: 0.84;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.msg-row.highlighted .msg-bubble {
+  box-shadow: 0 0 0 3px var(--md-primary), 0 8px 24px -10px color-mix(in srgb, var(--md-primary) 45%, transparent);
+  transition: box-shadow 260ms var(--m3e-standard);
+}
+
+/* Composer Reply Preview Bar */
+.reply-bar {
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto 8px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 18px;
+  background: var(--md-surface-container);
+  border-left: 3.5px solid var(--md-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  animation: m3eSlideDown 200ms var(--m3e-spring-spatial);
+}
+
+.reply-bar-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.reply-bar-sender {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--md-primary);
+}
+
+.reply-bar-excerpt {
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
 }
 
 .msg-row.self {
@@ -1126,6 +1267,7 @@ a:focus-visible {
 /* Floating Composer Dock */
 .composer-wrap {
   flex-shrink: 0;
+  position: relative;
   padding: 8px 16px max(14px, env(safe-area-inset-bottom));
   background: linear-gradient(to top, var(--md-surface) 60%, transparent);
 }
@@ -1143,34 +1285,210 @@ a:focus-visible {
   border: 1.5px solid color-mix(in srgb, var(--md-outline-variant) 58%, transparent);
   box-shadow: 0 8px 26px -16px color-mix(in srgb, var(--md-on-surface) 18%, transparent);
   transition: border-color 180ms var(--m3e-standard);
+  position: relative;
 }
 
 .composer-dock:focus-within {
   border-color: var(--md-primary);
 }
 
-.composer-input {
+.composer-editor-slot {
   flex: 1;
   min-width: 0;
+  position: relative;
+}
+
+.composer-rich-input {
+  width: 100%;
+  min-height: 40px;
   max-height: 132px;
   padding: 9px 6px;
   border: none;
   background: transparent;
-  resize: none;
   outline: none;
   font-size: 0.94rem;
-  line-height: 1.45;
+  line-height: 1.48;
   color: var(--md-on-surface);
   overflow-y: auto;
+  word-break: break-word;
+  white-space: pre-wrap;
   scrollbar-width: none;
 }
 
-.composer-input::-webkit-scrollbar {
+.composer-rich-input::-webkit-scrollbar {
   display: none;
 }
 
-.composer-input::placeholder {
+.composer-rich-input:empty::before {
+  content: attr(data-placeholder);
   color: var(--md-outline);
+  pointer-events: none;
+}
+
+.composer-rich-input.disabled {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+/* Inline APNG QFace inside composer & bubbles */
+.qface-inline {
+  width: 20px;
+  height: 20px;
+  vertical-align: -4px;
+  margin: 0 1px;
+  display: inline-block;
+  object-fit: contain;
+  user-select: all;
+}
+
+.qface-msg {
+  width: 22px;
+  height: 22px;
+  vertical-align: -5px;
+  margin: 0 1.5px;
+  display: inline-block;
+  object-fit: contain;
+}
+
+.qface-msg-big {
+  width: 52px;
+  height: 52px;
+  vertical-align: middle;
+  margin: 2px 3px;
+  display: inline-block;
+  object-fit: contain;
+}
+
+.msg-bubble.qface-burst-bubble {
+  padding: 8px 12px;
+}
+
+/* PC Slash Autocomplete Popover */
+.slash-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 14px);
+  z-index: 45;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  max-width: min(460px, 82vw);
+  border-radius: 20px;
+  background: var(--md-surface-lowest);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.22);
+  animation: m3eSlideDown 160ms var(--m3e-spring-spatial);
+}
+
+.slash-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 7px;
+  border: none;
+  border-radius: 14px;
+  background: var(--md-surface-low);
+  color: var(--md-on-surface);
+  font-size: 0.8rem;
+  cursor: pointer;
+  appearance: none;
+  transition: background-color 140ms var(--m3e-standard), transform 140ms var(--m3e-spring-fast);
+}
+
+.slash-item:hover,
+.slash-item.selected {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.slash-item:active {
+  transform: scale(0.96);
+}
+
+.slash-item-img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.slash-item-name {
+  font-weight: 600;
+}
+
+.slash-item-code {
+  font-size: 0.72rem;
+  opacity: 0.72;
+}
+
+/* M3E QFace Emoji Picker Popover */
+.qface-picker {
+  width: 100%;
+  max-width: 800px;
+  margin: 0 auto 10px;
+  padding: 12px;
+  border-radius: 24px;
+  background: var(--md-surface-lowest);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 52%, transparent);
+  box-shadow: 0 14px 36px -14px rgba(0, 0, 0, 0.22);
+  max-height: 256px;
+  overflow-y: auto;
+  animation: m3ePopIn 200ms var(--m3e-spring-spatial);
+}
+
+.qface-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.qface-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 4px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  transition: background-color 140ms var(--m3e-standard), transform 160ms var(--m3e-spring-fast);
+}
+
+.qface-cell:hover {
+  background: var(--md-surface-container);
+  transform: scale(1.06);
+}
+
+.qface-cell:active {
+  transform: scale(0.95);
+}
+
+.qface-cell-img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+}
+
+.qface-cell-name {
+  font-size: 0.7rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.2;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 600px) {
+  .qface-picker-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .qface-cell-name {
+    font-size: 0.64rem;
+  }
 }
 
 .send-fab {

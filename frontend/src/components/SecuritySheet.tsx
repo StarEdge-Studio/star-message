@@ -3,6 +3,7 @@ import type { ParticipantRole, SessionCryptoStats } from '../crypto/session';
 import type { RoomConfig } from '../net/client';
 import { M3E_THEMES, type ThemeId } from '../theme/palettes';
 import {
+  IconBell,
   IconCheck,
   IconClose,
   IconEyeOff,
@@ -30,6 +31,8 @@ interface SecuritySheetProps {
   onToggleStripExif: () => void;
   privacyShield: boolean;
   onTogglePrivacyShield: () => void;
+  notificationsEnabled: boolean;
+  onToggleNotifications: () => void;
   onManualRatchet: () => void;
   onSelectTheme?: (id: ThemeId) => void;
   onRandomTheme?: () => void;
@@ -90,6 +93,8 @@ const SecuritySheetContent: React.FC<SecuritySheetProps> = ({
   onToggleStripExif,
   privacyShield,
   onTogglePrivacyShield,
+  notificationsEnabled,
+  onToggleNotifications,
   onManualRatchet,
   onSelectTheme,
   onRandomTheme,
@@ -220,6 +225,20 @@ const SecuritySheetContent: React.FC<SecuritySheetProps> = ({
             aria-checked={stripExif}
             className={`m3e-switch ${stripExif ? 'checked' : ''}`}
             onClick={onToggleStripExif}
+          />
+        </div>
+
+        <div className="m3e-switch-row">
+          <span style={{ fontSize: '0.85rem', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <IconBell size={15} />
+            新消息通知
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={notificationsEnabled}
+            className={`m3e-switch ${notificationsEnabled ? 'checked' : ''}`}
+            onClick={onToggleNotifications}
           />
         </div>
 

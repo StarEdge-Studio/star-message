@@ -14,10 +14,26 @@ import {
   type WireCipherEnvelope,
 } from '../crypto/session';
 import { isValidThemeId, M3E_THEMES, type ThemeId } from '../theme/palettes';
+import { qfaceTokensToPlain } from '../qface/registry';
 import { getServerNowMs, RelayWSClient, type RoomConfig } from './client';
+import { clearUnreadTitleAndNotifications } from './notify';
+
+export interface WireReplyRef {
+  id: string;
+  senderRole: ParticipantRole;
+  kind: 'text' | 'image' | 'file';
+  excerpt: string;
+}
+
+export interface ReplyPreview {
+  id: string;
+  sender: 'self' | 'peer';
+  kind: 'text' | 'image' | 'file';
+  excerpt: string;
+}
 
 export type AppWireMessage =
-  | { t: 'text'; id: string; text: string; ts: number }
+  | { t: 'text'; id: string; text: string; ts: number; reply?: WireReplyRef }
   | {
       t: 'file_init';
       id: string;
@@ -32,6 +48,7 @@ export type AppWireMessage =
       height?: number;
       exifStripped: boolean;
       ts: number;
+      reply?: WireReplyRef;
     }
   | { t: 'file_ack'; fid: string; idx: number }
   | { t: 'theme'; themeId: ThemeId }
@@ -45,6 +62,7 @@ export interface ChatItem {
   ts: number;
   text?: string;
   epoch?: number;
+  replyTo?: ReplyPreview;
   file?: {
     fid: string;
     name: string;
@@ -103,6 +121,7 @@ export interface ControllerInitOptions {
   pskB64?: string;
   onDestroyed: (roomId: string, reason: string) => void;
   onNotice: (msg: string) => void;
+  onIncomingActivity?: (roomId: string, isViewed: boolean) => void;
 }
 
 const CHUNK_ACK_STRIDE = 4;
@@ -120,6 +139,7 @@ export class ChatSessionController {
   private readonly config: RoomConfig;
   private readonly onDestroyedCb: (roomId: string, reason: string) => void;
   private readonly onNoticeCb: (msg: string) => void;
+  private readonly onIncomingActivityCb?: (roomId: string, isViewed: boolean) => void;
   private readonly initialHandshakeInit?: HandshakeInitPayload;
 
   private wsClient: RelayWSClient | null = null;
@@ -173,6 +193,7 @@ export class ChatSessionController {
     this.activePskB64 = opts.pskB64 ?? null;
     this.onDestroyedCb = opts.onDestroyed;
     this.onNoticeCb = opts.onNotice;
+    this.onIncomingActivityCb = opts.onIncomingActivity;
 
     this.roomState = opts.role === 'admin' ? 'WAITING_GUEST' : 'HANDSHAKING';
     this.lastPreview = opts.role === 'admin' ? '等待对方加入' : '正在建立连接…';
@@ -248,13 +269,14 @@ export class ChatSessionController {
     this.emit();
   }
 
-  public sendText(text: string): boolean {
+  public sendText(text: string, replyTarget?: ChatItem | null): boolean {
     const trimmed = text.trim();
     if (!trimmed || this.destroyed || !this.session.getStats().established) return false;
 
     const msgId = `m-${toBase64Url(randomBytes(8))}`;
     const ts = Date.now();
-    if (!this.sendEncryptedJson({ t: 'text', id: msgId, text: trimmed, ts })) {
+    const wireReply = this.buildWireReply(replyTarget);
+    if (!this.sendEncryptedJson({ t: 'text', id: msgId, text: trimmed, ts, ...(wireReply ? { reply: wireReply } : {}) })) {
       return false;
     }
     this.resetRealActivityTimer();
@@ -267,15 +289,16 @@ export class ChatSessionController {
         ts,
         text: trimmed,
         epoch: this.session.getStats().sendEpoch,
+        replyTo: wireReply ? this.wireToLocalReply(wireReply) : undefined,
       },
     ];
-    this.lastPreview = trimmed;
+    this.lastPreview = qfaceTokensToPlain(trimmed);
     this.lastActivityTs = ts;
     this.emit();
     return true;
   }
 
-  public async sendFiles(fileList: FileList | File[]): Promise<void> {
+  public async sendFiles(fileList: FileList | File[], replyTarget?: ChatItem | null): Promise<void> {
     if (this.destroyed || !this.session.getStats().established || this.sendingFile) return;
     const files = Array.from(fileList);
     if (files.length === 0) return;
@@ -283,6 +306,8 @@ export class ChatSessionController {
     const maxBytes = this.config.maxFileSizeMb * 1024 * 1024;
     this.sendingFile = true;
     this.emit();
+
+    let pendingReply = this.buildWireReply(replyTarget);
 
     try {
       for (const rawFile of files) {
@@ -304,6 +329,8 @@ export class ChatSessionController {
         const totalChunks =
           prepared.bytes.length === 0 ? 0 : Math.ceil(prepared.bytes.length / MAX_RAW_DATA_PER_CHUNK);
         const ts = Date.now();
+        const wireReply = pendingReply;
+        pendingReply = undefined;
 
         const localBlob = new Blob([new Uint8Array(prepared.bytes)], { type: prepared.mimeType });
         const localUrl = URL.createObjectURL(localBlob);
@@ -317,6 +344,7 @@ export class ChatSessionController {
             sender: 'self',
             ts,
             epoch: this.session.getStats().sendEpoch,
+            replyTo: wireReply ? this.wireToLocalReply(wireReply) : undefined,
             file: {
               fid,
               name: prepared.name,
@@ -350,6 +378,7 @@ export class ChatSessionController {
           height: prepared.height,
           exifStripped: prepared.exifStripped,
           ts,
+          ...(wireReply ? { reply: wireReply } : {}),
         });
         if (!initOk) {
           zeroize(prepared.bytes);
@@ -470,6 +499,7 @@ export class ChatSessionController {
               this.unreadCount++;
               this.onNoticeCb(`「${this.alias}」已加入对话`);
             }
+            this.onIncomingActivityCb?.(this.roomId, this.isViewed);
             this.emit();
           } catch {
             this.exitAndDestroy('handshake_failed');
@@ -528,11 +558,13 @@ export class ChatSessionController {
                 ts: appMsg.ts,
                 text: appMsg.text,
                 epoch: dec.epoch,
+                replyTo: appMsg.reply ? this.wireToLocalReply(appMsg.reply) : undefined,
               },
             ];
-            this.lastPreview = appMsg.text;
+            this.lastPreview = qfaceTokensToPlain(appMsg.text);
             this.lastActivityTs = appMsg.ts;
             if (!this.isViewed) this.unreadCount++;
+            this.onIncomingActivityCb?.(this.roomId, this.isViewed);
             break;
           }
           case 'file_init': {
@@ -540,6 +572,8 @@ export class ChatSessionController {
             this.lastPreview = appMsg.isImage ? '[图片]' : `[文件] ${appMsg.name}`;
             this.lastActivityTs = appMsg.ts;
             if (!this.isViewed) this.unreadCount++;
+            this.onIncomingActivityCb?.(this.roomId, this.isViewed);
+            const replyTo = appMsg.reply ? this.wireToLocalReply(appMsg.reply) : undefined;
 
             if (appMsg.chunks === 0) {
               const emptyBlob = new Blob([], { type: appMsg.mime });
@@ -553,6 +587,7 @@ export class ChatSessionController {
                   sender: 'peer',
                   ts: appMsg.ts,
                   epoch: dec.epoch,
+                  replyTo,
                   file: {
                     fid: appMsg.fid,
                     name: appMsg.name,
@@ -579,6 +614,7 @@ export class ChatSessionController {
                   sender: 'peer',
                   ts: appMsg.ts,
                   epoch: dec.epoch,
+                  replyTo,
                   file: {
                     fid: appMsg.fid,
                     name: appMsg.name,
@@ -675,6 +711,35 @@ export class ChatSessionController {
       this.onNoticeCb(err instanceof Error ? err.message : '加密失败');
       return false;
     }
+  }
+
+  private buildWireReply(target?: ChatItem | null): WireReplyRef | undefined {
+    if (!target || target.kind === 'system' || target.sender === 'system') return undefined;
+    const peerRole: ParticipantRole = this.role === 'admin' ? 'guest' : 'admin';
+    const senderRole: ParticipantRole = target.sender === 'self' ? this.role : peerRole;
+
+    if (target.kind === 'text') {
+      const normalized = qfaceTokensToPlain(target.text ?? '').replace(/\s+/g, ' ').trim();
+      const excerpt = normalized.length > 80 ? `${normalized.slice(0, 80)}…` : normalized;
+      return { id: target.id, senderRole, kind: 'text', excerpt };
+    }
+    if (target.kind === 'file' && target.file) {
+      if (target.file.isImage) {
+        return { id: target.id, senderRole, kind: 'image', excerpt: '[图片]' };
+      }
+      const fname = target.file.name.length > 60 ? `${target.file.name.slice(0, 60)}…` : target.file.name;
+      return { id: target.id, senderRole, kind: 'file', excerpt: `[文件] ${fname}` };
+    }
+    return undefined;
+  }
+
+  private wireToLocalReply(ref: WireReplyRef): ReplyPreview {
+    return {
+      id: ref.id,
+      sender: ref.senderRole === this.role ? 'self' : 'peer',
+      kind: ref.kind,
+      excerpt: ref.excerpt,
+    };
   }
 
   private updateFileMessage(
@@ -792,6 +857,7 @@ export class ChatSessionController {
     this.activeInviteToken = null;
     this.activePskB64 = null;
     this.messages = [];
+    clearUnreadTitleAndNotifications();
     this.emit();
   }
 

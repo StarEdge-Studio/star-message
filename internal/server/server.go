@@ -358,7 +358,7 @@ func (s *Server) handlePublicStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.HasPrefix(cleaned, "assets/") || cleaned == "favicon.svg" {
+	if strings.HasPrefix(cleaned, "assets/") || strings.HasPrefix(cleaned, "qface/") || cleaned == "favicon.svg" {
 		if f, err := s.static.Open(cleaned); err == nil {
 			stat, statErr := f.Stat()
 			_ = f.Close()
@@ -366,7 +366,7 @@ func (s *Server) handlePublicStatic(w http.ResponseWriter, r *http.Request) {
 				// Clear strict dynamic no-cache headers so reverse proxies and CDNs can cache static assets.
 				w.Header().Del("Pragma")
 				w.Header().Del("Cloudflare-CDN-Cache-Control")
-				if strings.HasPrefix(cleaned, "assets/") {
+				if strings.HasPrefix(cleaned, "assets/") || strings.HasPrefix(cleaned, "qface/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 					w.Header().Set("CDN-Cache-Control", "public, max-age=31536000, immutable")
 				} else {

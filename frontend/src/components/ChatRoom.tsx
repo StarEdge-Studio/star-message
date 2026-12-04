@@ -1,6 +1,11 @@
 import qrcode from 'qrcode-generator';
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ChatSessionController } from '../net/sessionController';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { ChatItem, ChatSessionController } from '../net/sessionController';
+import {
+  isPureQFaceBurst,
+  parseQFaceSegments,
+  qfaceTokensToPlain,
+} from '../qface/registry';
 import {
   M3E_THEMES,
   pickRandomChatTheme,
@@ -11,7 +16,10 @@ import {
 import { BrandLogo } from './BrandLogo';
 import {
   IconAttach,
+  IconBell,
+  IconBellOff,
   IconCheck,
+  IconClose,
   IconCopy,
   IconDownload,
   IconEyeOff,
@@ -23,11 +31,15 @@ import {
   IconMoon,
   IconPalette,
   IconQr,
+  IconReply,
   IconSend,
+  IconSmile,
   IconSun,
   IconTune,
 } from './Icons';
 import { Lightbox } from './Lightbox';
+import { QFacePicker } from './QFacePicker';
+import { RichComposer, type RichComposerHandle } from './RichComposer';
 import { SecuritySheet } from './SecuritySheet';
 import { ThemePicker } from './ThemePicker';
 
@@ -35,6 +47,8 @@ interface ChatRoomProps {
   controller: ChatSessionController;
   colorMode: ColorMode;
   onToggleColorMode: () => void;
+  notificationsEnabled: boolean;
+  onToggleNotifications: () => void;
   onToast: (msg: string) => void;
   /** Optional mobile conversation switcher trigger (Admin multi-chat workspace) */
   onOpenMobileDrawer?: () => void;
@@ -45,13 +59,18 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
   controller,
   colorMode,
   onToggleColorMode,
+  notificationsEnabled,
+  onToggleNotifications,
   onToast,
   onOpenMobileDrawer,
   totalUnreadOthers = 0,
 }) => {
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
 
-  const [draft, setDraft] = useState('');
+  const [hasDraft, setHasDraft] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ChatItem | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [privacyShield, setPrivacyShield] = useState(false);
   const [shieldActive, setShieldActive] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
@@ -61,10 +80,46 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
 
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesInnerRef = useRef<HTMLDivElement | null>(null);
   const scrollBottomRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
+  const forceScrollUntilRef = useRef(0);
+  const highlightTimerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<RichComposerHandle | null>(null);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'instant') => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    if (behavior === 'smooth') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  const pinAndScrollToBottom = useCallback(
+    (behavior: ScrollBehavior = 'instant', holdMs = 1200) => {
+      pinnedToBottomRef.current = true;
+      forceScrollUntilRef.current = Date.now() + holdMs;
+      scrollToBottom(behavior);
+      window.requestAnimationFrame(() => scrollToBottom('instant'));
+    },
+    [scrollToBottom],
+  );
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    if (Date.now() < forceScrollUntilRef.current) {
+      pinnedToBottomRef.current = true;
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedToBottomRef.current = distanceFromBottom <= 96;
+  }, []);
 
   // Mark this conversation as viewed while mounted.
   useEffect(() => {
@@ -76,7 +131,11 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
 
   // Reset transient UI state when switching between concurrent conversations.
   useEffect(() => {
-    setDraft('');
+    composerRef.current?.clear();
+    setHasDraft(false);
+    setEmojiPickerOpen(false);
+    setReplyTarget(null);
+    setHighlightedMsgId(null);
     setShowQr(false);
     setCopiedLink(false);
     setConfirmExitOpen(false);
@@ -84,8 +143,73 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
   }, [snap.roomId]);
 
   useEffect(() => {
-    scrollBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [snap.messages.length, snap.roomId]);
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Entering or switching conversations (or leaving Waiting Room -> Active): jump immediately to bottom.
+  useLayoutEffect(() => {
+    if (snap.role === 'admin' && snap.roomState === 'WAITING_GUEST') return;
+    pinAndScrollToBottom('instant', 1200);
+  }, [snap.roomId, snap.roomState, snap.role, pinAndScrollToBottom]);
+
+  // Scroll when new messages arrive or when self sends a message/image.
+  const lastMsg = snap.messages[snap.messages.length - 1];
+  const lastMsgId = lastMsg?.id ?? '';
+  const lastMsgBlob = lastMsg?.file?.blobUrl ?? '';
+  useEffect(() => {
+    if (!lastMsgId) return;
+    if (lastMsg?.sender === 'self') {
+      pinAndScrollToBottom('instant', 1500);
+    } else if (pinnedToBottomRef.current || Date.now() < forceScrollUntilRef.current) {
+      scrollToBottom('smooth');
+      window.requestAnimationFrame(() => {
+        if (pinnedToBottomRef.current) scrollToBottom('instant');
+      });
+    }
+  }, [snap.messages.length, lastMsgId, lastMsgBlob, lastMsg?.sender, pinAndScrollToBottom, scrollToBottom]);
+
+  // Keep pinned to bottom whenever inner content grows asynchronously (e.g., pasted/received images decoding).
+  useEffect(() => {
+    const inner = messagesInnerRef.current;
+    if (!inner || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current || Date.now() < forceScrollUntilRef.current) {
+        scrollToBottom('instant');
+      }
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [snap.roomId, snap.roomState, scrollToBottom]);
+
+  // Support pasting images/files anywhere in the active chat window on PC (even when textarea is unfocused).
+  useEffect(() => {
+    if (snap.roomState !== 'ACTIVE' || !snap.stats.established) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      if (composerRef.current?.isEditorTarget(e.target)) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const files: File[] = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].kind === 'file') {
+          const f = items[i].getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (files.length > 0) {
+        e.preventDefault();
+        pinAndScrollToBottom('instant', 2000);
+        const reply = replyTarget;
+        setReplyTarget(null);
+        void controller.sendFiles(files, reply);
+      }
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [controller, pinAndScrollToBottom, replyTarget, snap.roomState, snap.stats.established]);
 
   // Privacy Shield on tab switch / blur.
   useEffect(() => {
@@ -135,14 +259,48 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
     }
   };
 
-  const handleSendText = () => {
-    if (controller.sendText(draft)) {
-      setDraft('');
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
+  const handleSelectReply = useCallback((item: ChatItem) => {
+    setReplyTarget(item);
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const handleJumpToMessage = useCallback((targetId: string) => {
+    const container = messagesScrollRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>('[data-msg-id]');
+    let targetEl: HTMLElement | null = null;
+    for (const node of nodes) {
+      if (node.dataset.msgId === targetId) {
+        targetEl = node;
+        break;
       }
     }
-  };
+    if (!targetEl) return;
+    pinnedToBottomRef.current = false;
+    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(targetId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+      highlightTimerRef.current = null;
+    }, 1300);
+  }, []);
+
+  const handleSendText = useCallback(
+    (explicitText?: string) => {
+      const payload = explicitText ?? composerRef.current?.getSerializedText() ?? '';
+      if (controller.sendText(payload, replyTarget)) {
+        pinAndScrollToBottom('instant', 800);
+        composerRef.current?.clear();
+        setHasDraft(false);
+        setEmojiPickerOpen(false);
+        setReplyTarget(null);
+      }
+    },
+    [controller, pinAndScrollToBottom, replyTarget],
+  );
 
   const handleAdminRandomTheme = () => {
     let next = pickRandomChatTheme();
@@ -157,28 +315,26 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
     controller.setTheme(id);
   };
 
-  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const files: File[] = [];
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].kind === 'file') {
-        const f = items[i].getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length > 0) {
-      e.preventDefault();
-      void controller.sendFiles(files);
-    }
-  };
+  const handlePasteFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      pinAndScrollToBottom('instant', 2000);
+      const reply = replyTarget;
+      setReplyTarget(null);
+      void controller.sendFiles(files, reply);
+    },
+    [controller, pinAndScrollToBottom, replyTarget],
+  );
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
     if (snap.roomState !== 'ACTIVE') return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      void controller.sendFiles(e.dataTransfer.files);
+      pinAndScrollToBottom('instant', 2000);
+      const reply = replyTarget;
+      setReplyTarget(null);
+      void controller.sendFiles(e.dataTransfer.files, reply);
     }
   };
 
@@ -277,6 +433,16 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
             </svg>
             <span>{formatTimer(snap.remainingSec)}</span>
           </div>
+
+          <button
+            type="button"
+            className={`m3e-icon-btn ${notificationsEnabled ? 'active' : ''}`}
+            onClick={onToggleNotifications}
+            title={notificationsEnabled ? '已开启新消息通知（隐藏内容）' : '开启浏览器新消息通知'}
+            aria-label={notificationsEnabled ? '关闭新消息通知' : '开启新消息通知'}
+          >
+            {notificationsEnabled ? <IconBell size={18} /> : <IconBellOff size={18} />}
+          </button>
 
           <button
             type="button"
@@ -428,8 +594,12 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
               )}
 
               {/* Message Stream */}
-              <div className="messages-scroll">
-                <div className="messages-inner">
+              <div
+                ref={messagesScrollRef}
+                className="messages-scroll"
+                onScroll={handleMessagesScroll}
+              >
+                <div ref={messagesInnerRef} className="messages-inner">
                   {snap.roomState === 'HANDSHAKING' && (
                     <div className="msg-system">正在协商密钥…</div>
                   )}
@@ -444,9 +614,43 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                     }
 
                     if (m.kind === 'text') {
+                      const segments = parseQFaceSegments(m.text ?? '');
+                      const burstOnly = !m.replyTo && isPureQFaceBurst(segments);
                       return (
-                        <div key={m.id} className={`msg-row ${m.sender}`}>
-                          <div className="msg-bubble">{m.text}</div>
+                        <div
+                          key={m.id}
+                          data-msg-id={m.id}
+                          className={`msg-row ${m.sender} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                        >
+                          <div className="msg-bubble-line">
+                            <div
+                              className={`msg-bubble ${burstOnly ? 'qface-burst-bubble' : ''}`}
+                              onDoubleClick={() => handleSelectReply(m)}
+                            >
+                              {m.replyTo && (
+                                <button
+                                  type="button"
+                                  className="msg-quote"
+                                  onClick={() => handleJumpToMessage(m.replyTo!.id)}
+                                >
+                                  <span className="msg-quote-sender">
+                                    {m.replyTo.sender === 'self' ? '我' : '对方'}
+                                  </span>
+                                  <span className="msg-quote-text">{m.replyTo.excerpt}</span>
+                                </button>
+                              )}
+                              <QFaceText segments={segments} burst={burstOnly} />
+                            </div>
+                            <button
+                              type="button"
+                              className="msg-reply-btn"
+                              onClick={() => handleSelectReply(m)}
+                              title="引用回复"
+                              aria-label="引用回复"
+                            >
+                              <IconReply size={15} />
+                            </button>
+                          </div>
                           <div className="msg-meta">
                             <span>{formatTimeOfDay(m.ts)}</span>
                             <span className="mono">E{m.epoch ?? 0}</span>
@@ -459,72 +663,109 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                     if (m.kind === 'file' && m.file) {
                       const f = m.file;
                       return (
-                        <div key={m.id} className={`msg-row ${m.sender}`}>
-                          <div className="msg-bubble media-bubble">
-                            {f.isImage && f.blobUrl ? (
-                              <div>
-                                <img
-                                  src={f.blobUrl}
-                                  alt={f.name}
-                                  className="msg-image"
-                                  onClick={() => setLightbox({ src: f.blobUrl!, name: f.name })}
-                                />
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: 8,
-                                    padding: '6px 6px 2px',
-                                    fontSize: '0.73rem',
-                                    opacity: 0.85,
-                                  }}
+                        <div
+                          key={m.id}
+                          data-msg-id={m.id}
+                          className={`msg-row ${m.sender} ${highlightedMsgId === m.id ? 'highlighted' : ''}`}
+                        >
+                          <div className="msg-bubble-line">
+                            <div className="msg-bubble media-bubble">
+                              {m.replyTo && (
+                                <button
+                                  type="button"
+                                  className="msg-quote"
+                                  onClick={() => handleJumpToMessage(m.replyTo!.id)}
                                 >
-                                  <span>
-                                    {formatBytes(f.size)}
-                                    {f.exifStripped ? ' · 无 EXIF' : ''}
+                                  <span className="msg-quote-sender">
+                                    {m.replyTo.sender === 'self' ? '我' : '对方'}
                                   </span>
-                                  {f.progress < 100 && <span className="mono">{f.progress}%</span>}
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="msg-file-card">
-                                <div className="file-icon-box">
-                                  {f.isImage ? <IconImage size={19} /> : <IconFile size={19} />}
-                                </div>
-                                <div className="file-meta">
-                                  <div className="file-name" title={f.name}>
-                                    {f.name}
+                                  <span className="msg-quote-text">{m.replyTo.excerpt}</span>
+                                </button>
+                              )}
+                              {f.isImage && f.blobUrl ? (
+                                <div>
+                                  <img
+                                    src={f.blobUrl}
+                                    alt={f.name}
+                                    className="msg-image"
+                                    style={
+                                      f.width && f.height
+                                        ? { aspectRatio: `${f.width} / ${f.height}` }
+                                        : undefined
+                                    }
+                                    onLoad={() => {
+                                      if (pinnedToBottomRef.current || Date.now() < forceScrollUntilRef.current) {
+                                        scrollToBottom('instant');
+                                      }
+                                    }}
+                                    onClick={() => setLightbox({ src: f.blobUrl!, name: f.name })}
+                                  />
+                                  <div
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 8,
+                                      padding: '6px 6px 2px',
+                                      fontSize: '0.73rem',
+                                      opacity: 0.85,
+                                    }}
+                                  >
+                                    <span>
+                                      {formatBytes(f.size)}
+                                      {f.exifStripped ? ' · 无 EXIF' : ''}
+                                    </span>
+                                    {f.progress < 100 && <span className="mono">{f.progress}%</span>}
                                   </div>
-                                  <div className="file-sub">
-                                    {formatBytes(f.size)}
-                                    {f.progress < 100
-                                      ? ` · ${f.progress}%`
-                                      : f.error
-                                        ? ` · ${f.error}`
-                                        : f.verified
-                                          ? ' · 已校验'
-                                          : ''}
+                                </div>
+                              ) : (
+                                <div className="msg-file-card">
+                                  <div className="file-icon-box">
+                                    {f.isImage ? <IconImage size={19} /> : <IconFile size={19} />}
                                   </div>
-                                  {f.progress < 100 && (
-                                    <div className="progress-track">
-                                      <div className="progress-fill" style={{ width: `${f.progress}%` }} />
+                                  <div className="file-meta">
+                                    <div className="file-name" title={f.name}>
+                                      {f.name}
                                     </div>
+                                    <div className="file-sub">
+                                      {formatBytes(f.size)}
+                                      {f.progress < 100
+                                        ? ` · ${f.progress}%`
+                                        : f.error
+                                          ? ` · ${f.error}`
+                                          : f.verified
+                                            ? ' · 已校验'
+                                            : ''}
+                                    </div>
+                                    {f.progress < 100 && (
+                                      <div className="progress-track">
+                                        <div className="progress-fill" style={{ width: `${f.progress}%` }} />
+                                      </div>
+                                    )}
+                                  </div>
+                                  {f.blobUrl && f.progress === 100 && !f.error && (
+                                    <a
+                                      href={f.blobUrl}
+                                      download={f.name}
+                                      className="m3e-icon-btn"
+                                      style={{ width: 36, height: 36, minWidth: 36 }}
+                                      aria-label={`下载 ${f.name}`}
+                                    >
+                                      <IconDownload size={16} />
+                                    </a>
                                   )}
                                 </div>
-                                {f.blobUrl && f.progress === 100 && !f.error && (
-                                  <a
-                                    href={f.blobUrl}
-                                    download={f.name}
-                                    className="m3e-icon-btn"
-                                    style={{ width: 36, height: 36, minWidth: 36 }}
-                                    aria-label={`下载 ${f.name}`}
-                                  >
-                                    <IconDownload size={16} />
-                                  </a>
-                                )}
-                              </div>
-                            )}
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className="msg-reply-btn"
+                              onClick={() => handleSelectReply(m)}
+                              title="引用回复"
+                              aria-label="引用回复"
+                            >
+                              <IconReply size={15} />
+                            </button>
                           </div>
                           <div className="msg-meta">
                             <span>{formatTimeOfDay(m.ts)}</span>
@@ -543,6 +784,30 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
 
               {/* Floating Composer */}
               <div className="composer-wrap">
+                <QFacePicker
+                  open={emojiPickerOpen && snap.stats.established}
+                  onSelect={(face) => composerRef.current?.insertQFace(face)}
+                  onClose={() => setEmojiPickerOpen(false)}
+                />
+                {replyTarget && (
+                  <div className="reply-bar">
+                    <div className="reply-bar-body">
+                      <div className="reply-bar-sender">
+                        引用 {replyTarget.sender === 'self' ? '我' : '对方'}
+                      </div>
+                      <div className="reply-bar-excerpt">{formatReplyPreview(replyTarget)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="m3e-icon-btn"
+                      style={{ width: 30, height: 30, minWidth: 30 }}
+                      onClick={() => setReplyTarget(null)}
+                      aria-label="取消引用"
+                    >
+                      <IconClose size={15} />
+                    </button>
+                  </div>
+                )}
                 <div className="composer-dock">
                   <input
                     ref={imageInputRef}
@@ -551,7 +816,12 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                     multiple
                     style={{ display: 'none' }}
                     onChange={(e) => {
-                      if (e.target.files) void controller.sendFiles(e.target.files);
+                      if (e.target.files) {
+                        pinAndScrollToBottom('instant', 2000);
+                        const reply = replyTarget;
+                        setReplyTarget(null);
+                        void controller.sendFiles(e.target.files, reply);
+                      }
                       e.target.value = '';
                     }}
                   />
@@ -561,7 +831,12 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                     multiple
                     style={{ display: 'none' }}
                     onChange={(e) => {
-                      if (e.target.files) void controller.sendFiles(e.target.files);
+                      if (e.target.files) {
+                        pinAndScrollToBottom('instant', 2000);
+                        const reply = replyTarget;
+                        setReplyTarget(null);
+                        void controller.sendFiles(e.target.files, reply);
+                      }
                       e.target.value = '';
                     }}
                   />
@@ -588,32 +863,36 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                     <IconAttach size={18} />
                   </button>
 
-                  <textarea
-                    ref={textareaRef}
-                    rows={1}
-                    className="composer-input"
+                  <RichComposer
+                    ref={composerRef}
                     disabled={!snap.stats.established}
                     placeholder={snap.stats.established ? '输入加密消息…' : '正在连接…'}
-                    value={draft}
-                    onChange={(e) => {
-                      setDraft(e.target.value);
-                      e.target.style.height = 'auto';
-                      e.target.style.height = `${Math.min(e.target.scrollHeight, 132)}px`;
+                    onHasContentChange={setHasDraft}
+                    onSubmit={handleSendText}
+                    onPasteFiles={handlePasteFiles}
+                    onEscape={() => {
+                      if (emojiPickerOpen) setEmojiPickerOpen(false);
+                      else if (replyTarget) setReplyTarget(null);
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        handleSendText();
-                      }
-                    }}
-                    onPaste={handlePaste}
                   />
 
                   <button
                     type="button"
+                    data-qface-toggle="1"
+                    className={`m3e-icon-btn ${emojiPickerOpen ? 'active' : ''}`}
+                    disabled={!snap.stats.established}
+                    onClick={() => setEmojiPickerOpen((v) => !v)}
+                    title="表情（PC 支持 /简写）"
+                    aria-label="打开表情面板"
+                  >
+                    <IconSmile size={18} />
+                  </button>
+
+                  <button
+                    type="button"
                     className="send-fab"
-                    disabled={!snap.stats.established || !draft.trim()}
-                    onClick={handleSendText}
+                    disabled={!snap.stats.established || !hasDraft}
+                    onClick={() => handleSendText()}
                     aria-label="发送"
                   >
                     <IconSend size={18} />
@@ -639,6 +918,8 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
           onToggleStripExif={() => controller.toggleStripExif()}
           privacyShield={privacyShield}
           onTogglePrivacyShield={() => setPrivacyShield((v) => !v)}
+          notificationsEnabled={notificationsEnabled}
+          onToggleNotifications={onToggleNotifications}
           onManualRatchet={() => controller.triggerManualRatchet()}
           onSelectTheme={snap.role === 'admin' ? handleAdminThemeChange : undefined}
           onRandomTheme={snap.role === 'admin' ? handleAdminRandomTheme : undefined}
@@ -733,6 +1014,39 @@ function formatTimer(sec: number): string {
 function formatTimeOfDay(ts: number): string {
   const d = new Date(ts);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+const QFaceText: React.FC<{ segments: ReturnType<typeof parseQFaceSegments>; burst: boolean }> = ({
+  segments,
+  burst,
+}) => (
+  <>
+    {segments.map((seg, i) =>
+      seg.type === 'qface' ? (
+        <img
+          key={`${seg.face.id}-${i}`}
+          src={seg.face.url}
+          alt={`[${seg.face.name}]`}
+          title={`${seg.face.name} (/${seg.face.code})`}
+          className={burst ? 'qface-msg-big' : 'qface-msg'}
+          draggable={false}
+        />
+      ) : (
+        <React.Fragment key={i}>{seg.value}</React.Fragment>
+      ),
+    )}
+  </>
+);
+
+function formatReplyPreview(item: ChatItem): string {
+  if (item.kind === 'text') {
+    const clean = qfaceTokensToPlain(item.text ?? '').replace(/\s+/g, ' ').trim();
+    return clean.length > 80 ? `${clean.slice(0, 80)}…` : clean;
+  }
+  if (item.kind === 'file' && item.file) {
+    return item.file.isImage ? '[图片]' : `[文件] ${item.file.name}`;
+  }
+  return '';
 }
 
 function formatBytes(bytes: number): string {
