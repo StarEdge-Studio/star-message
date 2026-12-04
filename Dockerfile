@@ -1,6 +1,6 @@
 # Stage 1: Build pure-client PQC M3E frontend (runs on build host arch)
 FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-builder
-RUN corepack enable || npm install -g pnpm
+RUN npm install -g pnpm@12.15.0
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile

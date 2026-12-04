@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,12 +47,22 @@ var (
 // AdminAuth implements replay-resistant HMAC-SHA-512 per-request authentication
 // so the admin secret never travels over the network in plaintext or as a replayable token.
 type AdminAuth struct {
-	secret      []byte
-	ipHashKey   []byte
-	mu          sync.Mutex
-	seenNonces  map[string]time.Time
-	failBuckets map[string][]time.Time
-	nowFn       func() time.Time
+	secret         []byte
+	ipHashKey      []byte
+	clientIPHeader string
+	mu             sync.Mutex
+	seenNonces     map[string]time.Time
+	failBuckets    map[string][]time.Time
+	nowFn          func() time.Time
+}
+
+// SetClientIPHeader configures an optional trusted proxy header (e.g. "CF-Connecting-IP", "X-Real-IP",
+// or "X-Forwarded-For") for per-client rate limiting behind a reverse proxy or CDN.
+// Leave empty when exposed directly to the internet so clients cannot spoof their IP.
+func (a *AdminAuth) SetClientIPHeader(header string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clientIPHeader = strings.TrimSpace(header)
 }
 
 // NewAdminAuth initializes AdminAuth with the provided secret.
@@ -154,7 +165,7 @@ func VerifyWSProof(wsSecret []byte, roomID, role, challengeNonce, proofB64 strin
 // and constant-time HMAC-SHA-512 signature over method, path, timestamp, nonce, and body hash.
 func (a *AdminAuth) VerifyRequest(r *http.Request, body []byte) error {
 	now := a.nowFn()
-	ipKey := a.hashRemoteIP(r.RemoteAddr)
+	ipKey := a.hashClientIP(r)
 
 	a.mu.Lock()
 	if a.isRateLimitedLocked(ipKey, now) {
@@ -222,11 +233,28 @@ func (a *AdminAuth) VerifyRequest(r *http.Request, body []byte) error {
 	return nil
 }
 
-// hashRemoteIP derives a non-reversible per-boot pseudonym for rate limiting without storing raw IPs in RAM.
-func (a *AdminAuth) hashRemoteIP(remoteAddr string) string {
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		host = remoteAddr
+// hashClientIP derives a non-reversible per-boot pseudonym for rate limiting without storing raw IPs in RAM.
+func (a *AdminAuth) hashClientIP(r *http.Request) string {
+	a.mu.Lock()
+	hdrName := a.clientIPHeader
+	a.mu.Unlock()
+
+	host := ""
+	if hdrName != "" {
+		if raw := strings.TrimSpace(r.Header.Get(hdrName)); raw != "" {
+			// Support comma-separated headers such as X-Forwarded-For (leftmost client IP).
+			candidate := strings.TrimSpace(strings.Split(raw, ",")[0])
+			if parsed, err := netip.ParseAddr(candidate); err == nil {
+				host = parsed.Unmap().String()
+			}
+		}
+	}
+	if host == "" {
+		var err error
+		host, _, err = net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
 	}
 	mac := hmac.New(sha256.New, a.ipHashKey)
 	mac.Write([]byte(host))

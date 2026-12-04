@@ -29,6 +29,7 @@ func main() {
 	keyFlag := flag.String("tls-key", os.Getenv("STAR_TLS_KEY"), "Override TLS private key PEM path")
 	secretFlag := flag.String("admin-secret", os.Getenv("STAR_ADMIN_SECRET"), "Override admin secret")
 	adminPathFlag := flag.String("admin-path", os.Getenv("STAR_ADMIN_PATH"), "Override hidden admin console path")
+	clientIPHeaderFlag := flag.String("client-ip-header", os.Getenv("STAR_CLIENT_IP_HEADER"), "Trusted proxy client IP header (e.g. CF-Connecting-IP, X-Real-IP)")
 	flag.Parse()
 
 	if *showVersion {
@@ -37,11 +38,12 @@ func main() {
 	}
 
 	loaded, err := config.LoadOrInit(*configFlag, config.Overrides{
-		Addr:        *addrFlag,
-		AdminPath:   *adminPathFlag,
-		AdminSecret: *secretFlag,
-		TLSCert:     *certFlag,
-		TLSKey:      *keyFlag,
+		Addr:           *addrFlag,
+		AdminPath:      *adminPathFlag,
+		AdminSecret:    *secretFlag,
+		ClientIPHeader: *clientIPHeaderFlag,
+		TLSCert:        *certFlag,
+		TLSKey:         *keyFlag,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to load config: %v\n", err)
@@ -75,6 +77,9 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to initialize admin auth: %v\n", err)
 			os.Exit(1)
+		}
+		if cfg.ClientIPHeader != "" {
+			adminAuth.SetClientIPHeader(cfg.ClientIPHeader)
 		}
 		defer adminAuth.Zeroize()
 	}

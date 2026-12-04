@@ -491,7 +491,12 @@ func isRequestHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
+	if xfp == "" {
+		return false
+	}
+	first := strings.TrimSpace(strings.Split(xfp, ",")[0])
+	return strings.EqualFold(first, "https")
 }
 
 func randomB64URL(n int) (string, error) {

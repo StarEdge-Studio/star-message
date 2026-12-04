@@ -81,6 +81,7 @@ go build -trimpath -ldflags="-s -w" -o star-message ./cmd/star-message
 | `-addr` | `STAR_ADDR` | 监听地址（默认 `:8443`） |
 | `-admin-path` | `STAR_ADMIN_PATH` | 覆盖隐藏后台路径 |
 | `-admin-secret` | `STAR_ADMIN_SECRET` | 覆盖管理员密钥（非 OIDC 模式） |
+| `-client-ip-header` | `STAR_CLIENT_IP_HEADER` | 反向代理/CDN 真实 IP 头（如 `CF-Connecting-IP`、`X-Real-IP`），直连暴露时保持留空 |
 | `-tls-cert` | `STAR_TLS_CERT` | TLS 证书路径（启用后默认优先 TLS 1.3 + `X25519MLKEM768`） |
 | `-tls-key` | `STAR_TLS_KEY` | TLS 私钥路径 |
 | `-version` | - | 输出版本号并退出 |
@@ -111,6 +112,61 @@ go build -trimpath -ldflags="-s -w" -o star-message ./cmd/star-message
 - `allowed_subs` 必须至少配置一个 `sub`；未在白名单内的账号会被拒绝。
 - `redirect_url` 留空时默认使用 `<scheme>://<host><admin_path>/oidc/callback`，启动日志会打印完整回调地址。
 
+## 反向代理与 CDN
+
+服务端默认区分静态与动态缓存策略：
+- `/assets/*` 返回 `public, max-age=31536000, immutable`（`Cache-Control` 与 `CDN-Cache-Control`），`/favicon.svg` 缓存 1 天，可直接由 CDN 边缘节点缓存。
+- `/`、`/<admin_path>` 及全部 `/api/*` 返回 `Cache-Control: private, no-store`、`CDN-Cache-Control: no-store` 与 `Cloudflare-CDN-Cache-Control: no-store`。
+- WebSocket 服务端每 20 秒发送 Ping 心跳，可维持 Cloudflare 与 Nginx 长连接不超时。
+
+### Nginx 示例
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name chat.example.com;
+
+    client_max_body_size 1m;
+
+    location = /api/ws {
+        proxy_pass http://127.0.0.1:8443;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8443;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+}
+```
+
+### Caddy 示例
+
+```caddyfile
+chat.example.com {
+    reverse_proxy 127.0.0.1:8443 {
+        flush_interval -1
+    }
+}
+```
+
+### 接入 CDN 注意事项
+
+- 反代必须原样透传 `Host` 与 `X-Forwarded-Proto`，并在 `config.json` 中设置对应的 `client_ip_header`（如 Cloudflare 填 `CF-Connecting-IP`，Nginx 填 `X-Real-IP`）以保证按真实来源限流。
+- 启用 Cloudflare 等 CDN 时，关闭会改写 HTML 或注入脚本的功能（如 Rocket Loader、Email Obfuscation），避免触发严格 CSP（`script-src 'self'`）。
+- 启用 OIDC 且经过多层代理时，建议在 `config.json` 中显式填写 `oidc.redirect_url`。
+
 ## 测试
 
 ```bash
@@ -120,8 +176,3 @@ go test -race ./...
 # 前端密码学测试
 cd frontend && pnpm test
 ```
-
-## GitHub Actions 自动构建
-
-- **推送 `v*` 标签**（[release.yml](.github/workflows/release.yml)）：运行前后端测试，交叉编译全平台单文件并发布 GitHub Release（附 `checksums.txt`），同时推送多架构镜像至 `ghcr.io/staredge-studio/star-message:<version>` 与 `:latest`。
-- **推送 commit 到 `main` / `master`**（[prerelease.yml](.github/workflows/prerelease.yml)）：运行测试，编译测试版二进制上传至 Actions Artifact 并更新滚动 `nightly` 预发布，同时推送测试镜像至 `ghcr.io/staredge-studio/star-message:dev` 与 `:sha-<short>`。

@@ -121,8 +121,9 @@ func TestHiddenAdminPathIsolation(t *testing.T) {
 	defer mgr.DestroyAll("cleanup")
 
 	fakeStatic := fstest.MapFS{
-		"index.html":  {Data: []byte(`<!doctype html><html><head><title>Star</title></head><body></body></html>`)},
-		"favicon.svg": {Data: []byte(`<svg></svg>`)},
+		"index.html":          {Data: []byte(`<!doctype html><html><head><title>Star</title></head><body></body></html>`)},
+		"favicon.svg":         {Data: []byte(`<svg></svg>`)},
+		"assets/app-abc12.js": {Data: []byte(`console.log("ok")`)},
 	}
 	ts := httptest.NewServer(New(a, nil, mgr, fakeStatic, testAdminPath).Handler())
 	defer ts.Close()
@@ -167,7 +168,16 @@ func TestHiddenAdminPathIsolation(t *testing.T) {
 		t.Fatal("hidden admin path must inject star-console meta")
 	}
 
-	// 4. Favicon is served cleanly.
+	// 4. Favicon and hashed assets emit CDN-cacheable headers without Pragma: no-cache,
+	// while HTML/admin responses strictly emit CDN-Cache-Control: no-store.
+	if rootResp.Header.Get("CDN-Cache-Control") != "no-store" ||
+		rootResp.Header.Get("Cloudflare-CDN-Cache-Control") != "no-store" {
+		t.Fatalf("root HTML must block CDN caching, got CDN-Cache-Control=%q", rootResp.Header.Get("CDN-Cache-Control"))
+	}
+	if admResp.Header.Get("CDN-Cache-Control") != "no-store" {
+		t.Fatalf("admin entry must block CDN caching")
+	}
+
 	favResp, err := http.Get(ts.URL + "/favicon.svg")
 	if err != nil {
 		t.Fatalf("GET /favicon.svg: %v", err)
@@ -175,6 +185,24 @@ func TestHiddenAdminPathIsolation(t *testing.T) {
 	favResp.Body.Close()
 	if favResp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /favicon.svg, got %d", favResp.StatusCode)
+	}
+	if favResp.Header.Get("Pragma") != "" || !strings.Contains(favResp.Header.Get("Cache-Control"), "public") {
+		t.Fatalf("unexpected favicon cache headers: CC=%q Pragma=%q", favResp.Header.Get("Cache-Control"), favResp.Header.Get("Pragma"))
+	}
+
+	assetResp, err := http.Get(ts.URL + "/assets/app-abc12.js")
+	if err != nil {
+		t.Fatalf("GET /assets/app-abc12.js: %v", err)
+	}
+	assetResp.Body.Close()
+	if assetResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on asset, got %d", assetResp.StatusCode)
+	}
+	if assetResp.Header.Get("Pragma") != "" ||
+		assetResp.Header.Get("Cache-Control") != "public, max-age=31536000, immutable" ||
+		assetResp.Header.Get("CDN-Cache-Control") != "public, max-age=31536000, immutable" {
+		t.Fatalf("unexpected asset cache headers: CC=%q CDN=%q Pragma=%q",
+			assetResp.Header.Get("Cache-Control"), assetResp.Header.Get("CDN-Cache-Control"), assetResp.Header.Get("Pragma"))
 	}
 }
 

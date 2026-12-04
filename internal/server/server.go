@@ -99,7 +99,9 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
-		h.Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+		h.Set("Cache-Control", "private, no-store, no-cache, must-revalidate, max-age=0")
+		h.Set("CDN-Cache-Control", "no-store")
+		h.Set("Cloudflare-CDN-Cache-Control", "no-store")
 		h.Set("Pragma", "no-cache")
 		h.Set("Content-Security-Policy",
 			"default-src 'self'; "+
@@ -361,8 +363,15 @@ func (s *Server) handlePublicStatic(w http.ResponseWriter, r *http.Request) {
 			stat, statErr := f.Stat()
 			_ = f.Close()
 			if statErr == nil && !stat.IsDir() {
+				// Clear strict dynamic no-cache headers so reverse proxies and CDNs can cache static assets.
+				w.Header().Del("Pragma")
+				w.Header().Del("Cloudflare-CDN-Cache-Control")
 				if strings.HasPrefix(cleaned, "assets/") {
 					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					w.Header().Set("CDN-Cache-Control", "public, max-age=31536000, immutable")
+				} else {
+					w.Header().Set("Cache-Control", "public, max-age=86400")
+					w.Header().Set("CDN-Cache-Control", "public, max-age=86400")
 				}
 				http.FileServer(http.FS(s.static)).ServeHTTP(w, r)
 				return

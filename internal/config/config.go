@@ -32,20 +32,22 @@ type OIDCConfig struct {
 }
 
 type Config struct {
-	Addr        string      `json:"addr"`
-	AdminPath   string      `json:"admin_path"`
-	AdminSecret string      `json:"admin_secret"`
-	TLSCert     string      `json:"tls_cert,omitempty"`
-	TLSKey      string      `json:"tls_key,omitempty"`
-	OIDC        *OIDCConfig `json:"oidc,omitempty"`
+	Addr           string      `json:"addr"`
+	AdminPath      string      `json:"admin_path"`
+	AdminSecret    string      `json:"admin_secret"`
+	ClientIPHeader string      `json:"client_ip_header,omitempty"`
+	TLSCert        string      `json:"tls_cert,omitempty"`
+	TLSKey         string      `json:"tls_key,omitempty"`
+	OIDC           *OIDCConfig `json:"oidc,omitempty"`
 }
 
 type Overrides struct {
-	Addr        string
-	AdminPath   string
-	AdminSecret string
-	TLSCert     string
-	TLSKey      string
+	Addr           string
+	AdminPath      string
+	AdminSecret    string
+	ClientIPHeader string
+	TLSCert        string
+	TLSKey         string
 }
 
 type LoadResult struct {
@@ -98,6 +100,9 @@ func LoadOrInit(configPath string, ov Overrides) (*LoadResult, error) {
 	}
 	if strings.TrimSpace(ov.TLSKey) != "" {
 		cfg.TLSKey = strings.TrimSpace(ov.TLSKey)
+	}
+	if strings.TrimSpace(ov.ClientIPHeader) != "" {
+		cfg.ClientIPHeader = strings.TrimSpace(ov.ClientIPHeader)
 	}
 
 	if strings.TrimSpace(ov.AdminPath) != "" {

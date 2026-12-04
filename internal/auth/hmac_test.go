@@ -82,3 +82,45 @@ func TestWSProofVerification(t *testing.T) {
 		t.Fatal("expected nonce mismatch to fail")
 	}
 }
+
+func TestAdminRateLimitWithTrustedProxyHeader(t *testing.T) {
+	a, _, err := NewAdminAuth("proxy-rate-secret")
+	if err != nil {
+		t.Fatalf("NewAdminAuth: %v", err)
+	}
+	defer a.Zeroize()
+	a.SetClientIPHeader("X-Forwarded-For")
+
+	now := time.Now()
+	a.nowFn = func() time.Time { return now }
+
+	// Exhaust failures for client A behind shared reverse proxy 127.0.0.1.
+	for range maxAuthFailPerMin {
+		req := httptest.NewRequest(http.MethodPost, "/panel/api/verify", nil)
+		req.RemoteAddr = "127.0.0.1:50001"
+		req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+		_ = a.VerifyRequest(req, nil)
+	}
+
+	// Client A must now be rate-limited.
+	reqA := httptest.NewRequest(http.MethodPost, "/panel/api/verify", nil)
+	reqA.RemoteAddr = "127.0.0.1:50002"
+	reqA.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+	if err := a.VerifyRequest(reqA, nil); err != ErrRateLimited {
+		t.Fatalf("expected ErrRateLimited for client A, got %v", err)
+	}
+
+	// Client B behind the exact same reverse proxy IP must NOT be rate-limited.
+	ts := strconv.FormatInt(now.UnixMilli(), 10)
+	nonce := "client-b-unique-nonce-123456"
+	sig := SignRequest([]byte("proxy-rate-secret"), http.MethodPost, "/panel/api/verify", ts, nonce, nil)
+	reqB := httptest.NewRequest(http.MethodPost, "/panel/api/verify", nil)
+	reqB.RemoteAddr = "127.0.0.1:50003"
+	reqB.Header.Set("X-Forwarded-For", "198.51.100.22, 10.0.0.1")
+	reqB.Header.Set(HeaderTimestamp, ts)
+	reqB.Header.Set(HeaderNonce, nonce)
+	reqB.Header.Set(HeaderSignature, sig)
+	if err := a.VerifyRequest(reqB, nil); err != nil {
+		t.Fatalf("expected client B behind same proxy to succeed, got %v", err)
+	}
+}

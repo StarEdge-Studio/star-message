@@ -2,6 +2,7 @@
   "addr": ":8443",
   "admin_path": "",
   "admin_secret": "",
+  "client_ip_header": "",
   "tls_cert": "",
   "tls_key": "",
   "oidc": {
