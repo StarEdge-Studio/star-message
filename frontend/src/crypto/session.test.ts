@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { type HybridKEM, MLKEM1024_X25519_KEM } from './hybridKem';
 import {
   decodeBinaryChunkPayload,
   encodeBinaryChunkPayload,
@@ -45,6 +46,8 @@ describe('StarPQC-v1 Hybrid Post-Quantum Protocol', () => {
 
     expect(adminStats.established).toBe(true);
     expect(guestStats.established).toBe(true);
+    expect(adminStats.kemId).toBe(MLKEM1024_X25519_KEM.id);
+    expect(guestStats.kemId).toBe(MLKEM1024_X25519_KEM.id);
     expect(adminStats.sas).not.toBeNull();
     expect(adminStats.sas).toEqual(guestStats.sas);
     expect(adminStats.sas!.emojis).toHaveLength(4);
@@ -212,5 +215,83 @@ describe('StarPQC-v1 Hybrid Post-Quantum Protocol', () => {
     const pChunk = padFileChunk(chunk);
     expect(pChunk.length).toBe(FILE_CHUNK_PADDED_SIZE);
     expect(unpadFileChunk(pChunk)).toEqual(chunk);
+  });
+
+  it('works cleanly with a pluggable custom HybridKEM and rejects mismatched kemId', () => {
+    // Minimal deterministic toy KEM proving StarPQCSession has zero hard-coded algorithm coupling.
+    const customKem: HybridKEM = {
+      id: 'MockKEM-Test-v1',
+      publicKeySize: 48,
+      secretKeySize: 48,
+      ciphertextSize: 48,
+      sharedSecretSize: 32,
+      keygen() {
+        const key = randomBytes(48);
+        return { publicKey: key.slice(), secretKey: key };
+      },
+      encapsulate(peerPk) {
+        const nonce = randomBytes(48);
+        const ss = hashSha256(new Uint8Array([...peerPk, ...nonce]));
+        return { ciphertext: nonce, sharedSecret: ss };
+      },
+      decapsulate(ct, sk) {
+        return hashSha256(new Uint8Array([...sk, ...ct]));
+      },
+    };
+
+    const adminInit = StarPQCSession.createAsAdminWithKEM(customKem);
+    adminInit.session.bindRoom('room-pluggable-kem');
+
+    const guestInit = StarPQCSession.joinAsGuestWithKEM(
+      'room-pluggable-kem',
+      adminInit.pskB64,
+      adminInit.adminPkB64,
+      customKem,
+    );
+
+    // Mismatched kemId must be rejected before decapsulation.
+    expect(() =>
+      adminInit.session.completeAsAdmin({ ...guestInit.handshakeInit, kemId: 'WrongKEM' }),
+    ).toThrow(/mismatched HybridKEM/i);
+
+    const ack = adminInit.session.completeAsAdmin(guestInit.handshakeInit);
+    guestInit.session.finalizeAsGuest(ack);
+
+    expect(adminInit.session.getStats().kemId).toBe('MockKEM-Test-v1');
+    expect(adminInit.session.getStats().sas).toEqual(guestInit.session.getStats().sas);
+
+    const rot = adminInit.session.encryptJson({ text: 'custom-kem-ratchet' }, true);
+    expect(rot.rotated).toBe(true);
+    const dec = guestInit.session.decryptEnvelope(rot.envelope);
+    expect(dec.ratchetRotated).toBe(true);
+    expect(guestInit.session.decryptJson<{ text: string }>(dec).text).toBe('custom-kem-ratchet');
+
+    adminInit.session.destroy();
+    guestInit.session.destroy();
+  });
+
+  it('leaves ratchet state intact when an incoming ratchet ciphertext is tampered', () => {
+    const { admin, guest } = establishPair('room-ratchet-tamper');
+    const rot = admin.encryptJson({ msg: 'epoch-1-authentic' }, true);
+    expect(rot.rotated).toBe(true);
+    expect(rot.envelope.r).toBeDefined();
+
+    // Tamper 1 byte inside the HybridKEM ratchet ciphertext.
+    const badCt = fromBase64Url(rot.envelope.r!.ct);
+    badCt[10] ^= 0xff;
+    const tamperedEnv = {
+      ...rot.envelope,
+      r: { ...rot.envelope.r!, ct: toBase64Url(badCt) },
+    };
+
+    expect(() => guest.decryptEnvelope(tamperedEnv)).toThrow();
+
+    // Receiver's single-use ratchet key must still be intact and accept the authentic frame.
+    const dec = guest.decryptEnvelope(rot.envelope);
+    expect(dec.ratchetRotated).toBe(true);
+    expect(guest.decryptJson<{ msg: string }>(dec).msg).toBe('epoch-1-authentic');
+
+    admin.destroy();
+    guest.destroy();
   });
 });

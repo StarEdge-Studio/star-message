@@ -1,5 +1,10 @@
-import { x25519 } from '@noble/curves/ed25519.js';
-import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import {
+  type HybridKEM,
+  type HybridKeyPair,
+  joinDefaultHybridPublicKey,
+  MLKEM1024_X25519_KEM,
+  splitDefaultHybridPublicKey,
+} from './hybridKem';
 import {
   aeadDecrypt,
   aeadEncrypt,
@@ -47,30 +52,26 @@ export interface SASFingerprint {
 
 export interface HandshakeInitPayload {
   v: 1;
-  kemCt: string;
-  guestX25519Pk: string;
+  kemId: string;
+  ct: string; // base64url(HybridKEM ciphertext)
   guestRatchetKeyId: number;
-  guestRatchetKemPk: string;
-  guestRatchetX25519Pk: string;
+  guestRatchetPk: string; // base64url(HybridKEM publicKey)
   keyConfirmG: string;
 }
 
 export interface HandshakeAckPayload {
   v: 1;
   adminRatchetKeyId: number;
-  adminRatchetKemPk: string;
-  adminRatchetX25519Pk: string;
+  adminRatchetPk: string; // base64url(HybridKEM publicKey)
   adminRatchetMac: string;
   keyConfirmA: string;
 }
 
 export interface RatchetHeader {
   tk: number; // target receiver ratchet keyId
-  ct: string; // base64url(ML-KEM-1024 ciphertext)
-  ep: string; // base64url(ephemeral X25519 pubkey)
+  ct: string; // base64url(HybridKEM ciphertext)
   nk: number; // sender's newly advertised ratchet keyId
-  np: string; // base64url(sender's new ML-KEM-1024 pubkey)
-  nx: string; // base64url(sender's new X25519 pubkey)
+  np: string; // base64url(sender's new HybridKEM publicKey)
 }
 
 export interface WireCipherEnvelope {
@@ -92,6 +93,7 @@ export interface DecryptedEnvelope {
 }
 
 export interface SessionCryptoStats {
+  kemId: string;
   established: boolean;
   destroyed: boolean;
   sendEpoch: number;
@@ -103,17 +105,9 @@ export interface SessionCryptoStats {
   sas: SASFingerprint | null;
 }
 
-interface RatchetKeypair {
-  kemPk: Uint8Array;
-  kemSk: Uint8Array;
-  x25519Pk: Uint8Array;
-  x25519Sk: Uint8Array;
-}
-
 interface PeerRatchetPub {
   keyId: number;
-  kemPk: Uint8Array;
-  x25519Pk: Uint8Array;
+  pk: Uint8Array;
   used: boolean;
 }
 
@@ -128,29 +122,28 @@ interface StagedReceiveRatchet {
   newRecvDirRoot: Uint8Array;
   newRecvChainKey: Uint8Array;
   peerNextKeyId: number;
-  peerNextKemPk: Uint8Array;
-  peerNextX25519Pk: Uint8Array;
+  peerNextPk: Uint8Array;
 }
 
 /**
- * StarPQCSession implements the StarPQC-v1 end-to-end encrypted session:
- *  - Initial Hybrid Handshake: ML-KEM-1024 (FIPS 203) + X25519 + 256-bit invite PSK
+ * StarPQCSession implements the StarPQC-v1 end-to-end encrypted session over
+ * a pluggable black-box HybridKEM interface (default: ML-KEM-1024 + X25519
+ * with SHA3-256 CFRG-style combiner):
+ *  - Initial Hybrid Handshake: HybridKEM + 256-bit out-of-band invite PSK
  *  - Transcript-bound HKDF-SHA-512 key schedule + key confirmation + SAS fingerprint
- *  - Race-free Epoch-Indexed PQ-Double-Ratchet (per-message symmetric KDF + ML-KEM-1024/X25519 re-encapsulation)
+ *  - Race-free Epoch-Indexed PQ-Double-Ratchet with explicit target public-key binding
  *  - XChaCha20-Poly1305 AEAD with canonical header AAD and uniform traffic padding
  *  - Explicit memory zeroization of every ephemeral and retired secret
  */
 export class StarPQCSession {
   public readonly role: ParticipantRole;
+  private readonly kem: HybridKEM;
   private roomId = '';
   private established = false;
   private destroyed = false;
 
   // Ephemeral handshake material (wiped immediately upon handshake completion).
-  private initKemPk: Uint8Array | null = null;
-  private initKemSk: Uint8Array | null = null;
-  private initX25519Pk: Uint8Array | null = null;
-  private initX25519Sk: Uint8Array | null = null;
+  private initKeyPair: HybridKeyPair | null = null;
   private initPsk: Uint8Array | null = null;
 
   // Pending Guest confirmation state until Admin handshake_ack is verified.
@@ -168,7 +161,7 @@ export class StarPQCSession {
   private lastRatchetAt = 0;
 
   private myNextKeyId = 0;
-  private myRatchetKeypairs = new Map<number, RatchetKeypair>();
+  private myRatchetKeypairs = new Map<number, HybridKeyPair>();
   private peerRatchetPub: PeerRatchetPub | null = null;
   private recvChains = new Map<number, RecvEpochState>();
 
@@ -177,13 +170,36 @@ export class StarPQCSession {
   private recvTotalCount = 0;
   private ratchetRotations = 0;
 
-  private constructor(role: ParticipantRole) {
+  private constructor(role: ParticipantRole, kem: HybridKEM) {
     this.role = role;
+    this.kem = kem;
   }
 
   /**
-   * Admin Step 1: generates ephemeral ML-KEM-1024 + X25519 keypairs and 256-bit invite PSK.
-   * Only public keys go to the relay; PSK goes exclusively into the URL #fragment.
+   * Generic Admin Step 1 over any pluggable HybridKEM implementation.
+   */
+  public static createAsAdminWithKEM(kem: HybridKEM = MLKEM1024_X25519_KEM): {
+    session: StarPQCSession;
+    adminPkB64: string;
+    pskB64: string;
+  } {
+    const s = new StarPQCSession('admin', kem);
+    const kp = kem.keygen();
+    const psk = randomBytes(32);
+
+    s.initKeyPair = kp;
+    s.initPsk = psk;
+
+    return {
+      session: s,
+      adminPkB64: toBase64Url(kp.publicKey),
+      pskB64: toBase64Url(psk),
+    };
+  }
+
+  /**
+   * Default Admin Step 1 using MLKEM1024-X25519, splitting the unified hybrid public key
+   * into the two REST fields expected by the Go relay (`adminKemPk` + `adminX25519Pk`).
    */
   public static createAsAdmin(): {
     session: StarPQCSession;
@@ -191,22 +207,13 @@ export class StarPQCSession {
     adminX25519PkB64: string;
     pskB64: string;
   } {
-    const s = new StarPQCSession('admin');
-    const kem = ml_kem1024.keygen();
-    const xk = x25519.keygen();
-    const psk = randomBytes(32);
-
-    s.initKemPk = kem.publicKey;
-    s.initKemSk = kem.secretKey;
-    s.initX25519Pk = xk.publicKey;
-    s.initX25519Sk = xk.secretKey;
-    s.initPsk = psk;
-
+    const { session, pskB64 } = StarPQCSession.createAsAdminWithKEM(MLKEM1024_X25519_KEM);
+    const { kemPk, x25519Pk } = splitDefaultHybridPublicKey(session.initKeyPair!.publicKey);
     return {
-      session: s,
-      adminKemPkB64: toBase64Url(kem.publicKey),
-      adminX25519PkB64: toBase64Url(xk.publicKey),
-      pskB64: toBase64Url(psk),
+      session,
+      adminKemPkB64: toBase64Url(kemPk),
+      adminX25519PkB64: toBase64Url(x25519Pk),
+      pskB64,
     };
   }
 
@@ -216,8 +223,26 @@ export class StarPQCSession {
   }
 
   /**
-   * Guest Step 1: encapsulates ML-KEM-1024 + X25519 to Admin's public keys, mixes URL #fragment PSK,
-   * and returns the handshake_init frame to relay to Admin.
+   * Generic Guest Step 1 over any pluggable HybridKEM implementation.
+   */
+  public static joinAsGuestWithKEM(
+    roomId: string,
+    pskB64: string,
+    adminPkB64: string,
+    kem: HybridKEM = MLKEM1024_X25519_KEM,
+  ): { session: StarPQCSession; handshakeInit: HandshakeInitPayload } {
+    const psk = fromBase64Url(pskB64);
+    const adminPk = fromBase64Url(adminPkB64);
+    try {
+      return StarPQCSession.joinAsGuestInternal(roomId, psk, adminPk, kem);
+    } finally {
+      zeroize(psk);
+    }
+  }
+
+  /**
+   * Default Guest Step 1 reassembling the Go relay's `adminKemPk` + `adminX25519Pk`
+   * into a unified MLKEM1024-X25519 public key.
    */
   public static joinAsGuest(
     roomId: string,
@@ -225,38 +250,47 @@ export class StarPQCSession {
     adminKemPkB64: string,
     adminX25519PkB64: string,
   ): { session: StarPQCSession; handshakeInit: HandshakeInitPayload } {
-    const s = new StarPQCSession('guest');
-    s.roomId = roomId;
-
     const psk = fromBase64Url(pskB64);
-    const adminKemPk = fromBase64Url(adminKemPkB64);
-    const adminX25519Pk = fromBase64Url(adminX25519PkB64);
-    if (psk.length !== 32 || adminKemPk.length !== 1568 || adminX25519Pk.length !== 32) {
+    try {
+      const adminKemPk = fromBase64Url(adminKemPkB64);
+      const adminX25519Pk = fromBase64Url(adminX25519PkB64);
+      const adminPk = joinDefaultHybridPublicKey(adminKemPk, adminX25519Pk);
+      return StarPQCSession.joinAsGuestInternal(roomId, psk, adminPk, MLKEM1024_X25519_KEM);
+    } finally {
       zeroize(psk);
+    }
+  }
+
+  private static joinAsGuestInternal(
+    roomId: string,
+    psk: Uint8Array,
+    adminPk: Uint8Array,
+    kem: HybridKEM,
+  ): { session: StarPQCSession; handshakeInit: HandshakeInitPayload } {
+    if (psk.length !== 32 || adminPk.length !== kem.publicKeySize) {
       throw new Error('Invalid invite PSK or Admin public key lengths');
     }
 
-    const { cipherText: kemCt, sharedSecret: ssKem } = ml_kem1024.encapsulate(adminKemPk);
-    const guestX = x25519.keygen();
-    const ssEcdh = x25519.getSharedSecret(guestX.secretKey, adminX25519Pk);
+    const s = new StarPQCSession('guest', kem);
+    s.roomId = roomId;
+
+    const { ciphertext: ct, sharedSecret: ssHybrid } = kem.encapsulate(adminPk);
 
     // Pre-generate Guest's initial ratchet keypair so Admin can PQ-ratchet immediately.
     const guestRatchetKeyId = s.myNextKeyId++;
-    const guestRatchet = s.generateRatchetKeypair();
+    const guestRatchet = kem.keygen();
     s.myRatchetKeypairs.set(guestRatchetKeyId, guestRatchet);
 
     const transcriptHash = computeHandshakeTranscriptHash(
+      kem.id,
       roomId,
-      adminKemPk,
-      adminX25519Pk,
-      kemCt,
-      guestX.publicKey,
-      guestRatchet.kemPk,
-      guestRatchet.x25519Pk,
+      adminPk,
+      ct,
+      guestRatchet.publicKey,
     );
 
-    const derived = deriveHandshakeKeys(ssKem, ssEcdh, psk, transcriptHash);
-    zeroize(ssKem, ssEcdh, psk, guestX.secretKey);
+    const derived = deriveHandshakeKeys(ssHybrid, psk, transcriptHash);
+    zeroize(ssHybrid);
 
     s.sendDirRoot = derived.guestDirRoot;
     s.recvDirRoot = derived.adminDirRoot;
@@ -274,18 +308,17 @@ export class StarPQCSession {
       session: s,
       handshakeInit: {
         v: 1,
-        kemCt: toBase64Url(kemCt),
-        guestX25519Pk: toBase64Url(guestX.publicKey),
+        kemId: kem.id,
+        ct: toBase64Url(ct),
         guestRatchetKeyId,
-        guestRatchetKemPk: toBase64Url(guestRatchet.kemPk),
-        guestRatchetX25519Pk: toBase64Url(guestRatchet.x25519Pk),
+        guestRatchetPk: toBase64Url(guestRatchet.publicKey),
         keyConfirmG: keyConfirmGB64,
       },
     };
   }
 
   /**
-   * Admin Step 2: decapsulates Guest's ML-KEM-1024 ciphertext + X25519, verifies Guest key confirmation,
+   * Admin Step 2: decapsulates Guest's HybridKEM ciphertext, verifies Guest key confirmation,
    * wipes initial ephemeral private keys & PSK, and emits authenticated handshake_ack.
    */
   public completeAsAdmin(init: HandshakeInitPayload): HandshakeAckPayload {
@@ -293,48 +326,41 @@ export class StarPQCSession {
     if (this.role !== 'admin' || this.established) {
       throw new Error('Invalid state for completeAsAdmin');
     }
-    if (!this.roomId || !this.initKemPk || !this.initKemSk || !this.initX25519Pk || !this.initX25519Sk || !this.initPsk) {
+    if (!this.roomId || !this.initKeyPair || !this.initPsk) {
       throw new Error('Missing initial Admin handshake key material');
     }
+    if (init.v !== 1 || init.kemId !== this.kem.id) {
+      throw new Error(`Unsupported or mismatched HybridKEM suite: ${init.kemId}`);
+    }
 
-    const kemCt = fromBase64Url(init.kemCt);
-    const guestX25519Pk = fromBase64Url(init.guestX25519Pk);
-    const guestRatchetKemPk = fromBase64Url(init.guestRatchetKemPk);
-    const guestRatchetX25519Pk = fromBase64Url(init.guestRatchetX25519Pk);
+    const ct = fromBase64Url(init.ct);
+    const guestRatchetPk = fromBase64Url(init.guestRatchetPk);
     const receivedConfirmG = fromBase64Url(init.keyConfirmG);
 
     if (
-      kemCt.length !== 1568 ||
-      guestX25519Pk.length !== 32 ||
-      guestRatchetKemPk.length !== 1568 ||
-      guestRatchetX25519Pk.length !== 32 ||
+      ct.length !== this.kem.ciphertextSize ||
+      guestRatchetPk.length !== this.kem.publicKeySize ||
       receivedConfirmG.length !== 32
     ) {
       throw new Error('Malformed handshake_init lengths');
     }
 
-    const ssKem = ml_kem1024.decapsulate(kemCt, this.initKemSk);
-    const ssEcdh = x25519.getSharedSecret(this.initX25519Sk, guestX25519Pk);
+    const ssHybrid = this.kem.decapsulate(ct, this.initKeyPair.secretKey);
 
     const transcriptHash = computeHandshakeTranscriptHash(
+      this.kem.id,
       this.roomId,
-      this.initKemPk,
-      this.initX25519Pk,
-      kemCt,
-      guestX25519Pk,
-      guestRatchetKemPk,
-      guestRatchetX25519Pk,
+      this.initKeyPair.publicKey,
+      ct,
+      guestRatchetPk,
     );
 
-    const derived = deriveHandshakeKeys(ssKem, ssEcdh, this.initPsk, transcriptHash);
+    const derived = deriveHandshakeKeys(ssHybrid, this.initPsk, transcriptHash);
 
     // Zeroize all initial handshake secrets regardless of verification result.
-    zeroize(ssKem, ssEcdh, this.initKemSk, this.initX25519Sk, this.initPsk);
-    this.initKemSk = null;
-    this.initX25519Sk = null;
+    zeroize(ssHybrid, this.initKeyPair.secretKey, this.initKeyPair.publicKey, this.initPsk);
+    this.initKeyPair = null;
     this.initPsk = null;
-    this.initKemPk = null;
-    this.initX25519Pk = null;
 
     if (!constantTimeEqual(receivedConfirmG, derived.keyConfirmG)) {
       zeroize(
@@ -354,21 +380,20 @@ export class StarPQCSession {
     // Store peer's initial ratchet pubkey and generate Admin's own initial ratchet keypair.
     this.peerRatchetPub = {
       keyId: init.guestRatchetKeyId,
-      kemPk: guestRatchetKemPk,
-      x25519Pk: guestRatchetX25519Pk,
+      pk: guestRatchetPk,
       used: false,
     };
 
     const adminRatchetKeyId = this.myNextKeyId++;
-    const adminRatchet = this.generateRatchetKeypair();
+    const adminRatchet = this.kem.keygen();
     this.myRatchetKeypairs.set(adminRatchetKeyId, adminRatchet);
 
     const adminRatchetMac = computeAdminRatchetMac(
+      this.kem.id,
       derived.ackMacKey,
       transcriptHash,
       adminRatchetKeyId,
-      adminRatchet.kemPk,
-      adminRatchet.x25519Pk,
+      adminRatchet.publicKey,
     );
 
     this.sendDirRoot = derived.adminDirRoot;
@@ -382,8 +407,7 @@ export class StarPQCSession {
     const ack: HandshakeAckPayload = {
       v: 1,
       adminRatchetKeyId,
-      adminRatchetKemPk: toBase64Url(adminRatchet.kemPk),
-      adminRatchetX25519Pk: toBase64Url(adminRatchet.x25519Pk),
+      adminRatchetPk: toBase64Url(adminRatchet.publicKey),
       adminRatchetMac: toBase64Url(adminRatchetMac),
       keyConfirmA: toBase64Url(derived.keyConfirmA),
     };
@@ -393,7 +417,7 @@ export class StarPQCSession {
   }
 
   /**
-   * Guest Step 2: verifies Admin's key confirmation and MAC over Admin's ratchet public keys.
+   * Guest Step 2: verifies Admin's key confirmation and MAC over Admin's ratchet public key.
    */
   public finalizeAsGuest(ack: HandshakeAckPayload): void {
     this.assertActive();
@@ -405,23 +429,22 @@ export class StarPQCSession {
     }
 
     const gotConfirmA = fromBase64Url(ack.keyConfirmA);
-    const adminRatchetKemPk = fromBase64Url(ack.adminRatchetKemPk);
-    const adminRatchetX25519Pk = fromBase64Url(ack.adminRatchetX25519Pk);
+    const adminRatchetPk = fromBase64Url(ack.adminRatchetPk);
     const gotMac = fromBase64Url(ack.adminRatchetMac);
 
     const expectedMac = computeAdminRatchetMac(
+      this.kem.id,
       this.handshakeRootForAck,
       this.handshakeTranscriptHash,
       ack.adminRatchetKeyId,
-      adminRatchetKemPk,
-      adminRatchetX25519Pk,
+      adminRatchetPk,
     );
 
     const confirmOK =
+      ack.v === 1 &&
       gotConfirmA.length === 32 &&
       constantTimeEqual(gotConfirmA, this.expectedKeyConfirmA) &&
-      adminRatchetKemPk.length === 1568 &&
-      adminRatchetX25519Pk.length === 32 &&
+      adminRatchetPk.length === this.kem.publicKeySize &&
       constantTimeEqual(gotMac, expectedMac);
 
     zeroize(this.expectedKeyConfirmA, this.handshakeTranscriptHash, this.handshakeRootForAck, expectedMac);
@@ -436,8 +459,7 @@ export class StarPQCSession {
 
     this.peerRatchetPub = {
       keyId: ack.adminRatchetKeyId,
-      kemPk: adminRatchetKemPk,
-      x25519Pk: adminRatchetX25519Pk,
+      pk: adminRatchetPk,
       used: false,
     };
     this.established = true;
@@ -665,6 +687,7 @@ export class StarPQCSession {
 
   public getStats(): SessionCryptoStats {
     return {
+      kemId: this.kem.id,
       established: this.established,
       destroyed: this.destroyed,
       sendEpoch: this.sendEpoch,
@@ -685,11 +708,12 @@ export class StarPQCSession {
     this.destroyed = true;
     this.established = false;
 
+    if (this.initKeyPair) {
+      zeroize(this.initKeyPair.publicKey, this.initKeyPair.secretKey);
+      this.initKeyPair = null;
+    }
+
     zeroize(
-      this.initKemPk,
-      this.initKemSk,
-      this.initX25519Pk,
-      this.initX25519Sk,
       this.initPsk,
       this.expectedKeyConfirmA,
       this.handshakeTranscriptHash,
@@ -698,10 +722,6 @@ export class StarPQCSession {
       this.recvDirRoot,
       this.sendChainKey,
     );
-    this.initKemPk = null;
-    this.initKemSk = null;
-    this.initX25519Pk = null;
-    this.initX25519Sk = null;
     this.initPsk = null;
     this.expectedKeyConfirmA = null;
     this.handshakeTranscriptHash = null;
@@ -711,12 +731,12 @@ export class StarPQCSession {
     this.sendChainKey = null;
 
     for (const kp of this.myRatchetKeypairs.values()) {
-      zeroize(kp.kemPk, kp.kemSk, kp.x25519Pk, kp.x25519Sk);
+      zeroize(kp.publicKey, kp.secretKey);
     }
     this.myRatchetKeypairs.clear();
 
     if (this.peerRatchetPub) {
-      zeroize(this.peerRatchetPub.kemPk, this.peerRatchetPub.x25519Pk);
+      zeroize(this.peerRatchetPub.pk);
       this.peerRatchetPub = null;
     }
 
@@ -736,30 +756,30 @@ export class StarPQCSession {
     peerPub.used = true;
 
     const newEpoch = this.sendEpoch + 1;
-    const { cipherText: kemCt, sharedSecret: ssKem } = ml_kem1024.encapsulate(peerPub.kemPk);
-    const ephX = x25519.keygen();
-    const ssEcdh = x25519.getSharedSecret(ephX.secretKey, peerPub.x25519Pk);
+    const { ciphertext: ct, sharedSecret: ssHybrid } = this.kem.encapsulate(peerPub.pk);
 
     // Mint a brand-new single-use ratchet keypair for the peer to target on their next turn.
     const nextMyKeyId = this.myNextKeyId++;
-    const nextMyKp = this.generateRatchetKeypair();
+    const nextMyKp = this.kem.keygen();
     this.myRatchetKeypairs.set(nextMyKeyId, nextMyKp);
 
+    // Explicitly bind target recipient public key (peerPub.pk) into ratchet context hash
+    // in addition to the HybridKEM combiner's internal public-key binding.
     const ctxHash = computeRatchetContextHash(
+      this.kem.id,
       this.roomId,
       this.role,
       newEpoch,
       peerPub.keyId,
-      kemCt,
-      ephX.publicKey,
+      peerPub.pk,
+      ct,
       nextMyKeyId,
-      nextMyKp.kemPk,
-      nextMyKp.x25519Pk,
+      nextMyKp.publicKey,
     );
 
-    const ikm = concatBytes(ssKem, ssEcdh, this.sendDirRoot!);
+    const ikm = concatBytes(ssHybrid, this.sendDirRoot!);
     const out64 = hkdfSha512(ikm, ctxHash, 'StarPQC-v1-DirRatchet', 64);
-    zeroize(ssKem, ssEcdh, ephX.secretKey, ikm, this.sendDirRoot, this.sendChainKey);
+    zeroize(ssHybrid, ikm, this.sendDirRoot, this.sendChainKey);
 
     this.sendDirRoot = out64.slice(0, 32);
     this.sendChainKey = out64.slice(32, 64);
@@ -772,11 +792,9 @@ export class StarPQCSession {
 
     return {
       tk: peerPub.keyId,
-      ct: toBase64Url(kemCt),
-      ep: toBase64Url(ephX.publicKey),
+      ct: toBase64Url(ct),
       nk: nextMyKeyId,
-      np: toBase64Url(nextMyKp.kemPk),
-      nx: toBase64Url(nextMyKp.x25519Pk),
+      np: toBase64Url(nextMyKp.publicKey),
     };
   }
 
@@ -786,39 +804,31 @@ export class StarPQCSession {
       throw new Error(`Unknown or already-consumed ratchet keyId ${r.tk}`);
     }
 
-    const kemCt = fromBase64Url(r.ct);
-    const ephPk = fromBase64Url(r.ep);
-    const peerNextKemPk = fromBase64Url(r.np);
-    const peerNextX25519Pk = fromBase64Url(r.nx);
+    const ct = fromBase64Url(r.ct);
+    const peerNextPk = fromBase64Url(r.np);
 
-    if (
-      kemCt.length !== 1568 ||
-      ephPk.length !== 32 ||
-      peerNextKemPk.length !== 1568 ||
-      peerNextX25519Pk.length !== 32
-    ) {
+    if (ct.length !== this.kem.ciphertextSize || peerNextPk.length !== this.kem.publicKeySize) {
       throw new Error('Malformed PQ-Ratchet header key lengths');
     }
 
-    const ssKem = ml_kem1024.decapsulate(kemCt, myKp.kemSk);
-    const ssEcdh = x25519.getSharedSecret(myKp.x25519Sk, ephPk);
+    const ssHybrid = this.kem.decapsulate(ct, myKp.secretKey);
 
     const senderRole: ParticipantRole = this.role === 'admin' ? 'guest' : 'admin';
     const ctxHash = computeRatchetContextHash(
+      this.kem.id,
       this.roomId,
       senderRole,
       newEpoch,
       r.tk,
-      kemCt,
-      ephPk,
+      myKp.publicKey,
+      ct,
       r.nk,
-      peerNextKemPk,
-      peerNextX25519Pk,
+      peerNextPk,
     );
 
-    const ikm = concatBytes(ssKem, ssEcdh, this.recvDirRoot!);
+    const ikm = concatBytes(ssHybrid, this.recvDirRoot!);
     const out64 = hkdfSha512(ikm, ctxHash, 'StarPQC-v1-DirRatchet', 64);
-    zeroize(ssKem, ssEcdh, ikm);
+    zeroize(ssHybrid, ikm);
 
     const newRecvDirRoot = out64.slice(0, 32);
     const newRecvChainKey = out64.slice(32, 64);
@@ -829,8 +839,7 @@ export class StarPQCSession {
       newRecvDirRoot,
       newRecvChainKey,
       peerNextKeyId: r.nk,
-      peerNextKemPk,
-      peerNextX25519Pk,
+      peerNextPk,
     };
   }
 
@@ -844,7 +853,7 @@ export class StarPQCSession {
     const consumed = this.myRatchetKeypairs.get(staged.targetKeyId);
     if (consumed) {
       this.myRatchetKeypairs.delete(staged.targetKeyId);
-      zeroize(consumed.kemPk, consumed.kemSk, consumed.x25519Pk, consumed.x25519Sk);
+      zeroize(consumed.publicKey, consumed.secretKey);
     }
 
     zeroize(this.recvDirRoot, staged.newRecvChainKey);
@@ -857,12 +866,11 @@ export class StarPQCSession {
     });
 
     if (this.peerRatchetPub) {
-      zeroize(this.peerRatchetPub.kemPk, this.peerRatchetPub.x25519Pk);
+      zeroize(this.peerRatchetPub.pk);
     }
     this.peerRatchetPub = {
       keyId: staged.peerNextKeyId,
-      kemPk: staged.peerNextKemPk,
-      x25519Pk: staged.peerNextX25519Pk,
+      pk: staged.peerNextPk,
       used: false,
     };
     this.ratchetRotations++;
@@ -877,17 +885,6 @@ export class StarPQCSession {
         this.recvChains.delete(oldEpoch);
       }
     }
-  }
-
-  private generateRatchetKeypair(): RatchetKeypair {
-    const kem = ml_kem1024.keygen();
-    const xk = x25519.keygen();
-    return {
-      kemPk: kem.publicKey,
-      kemSk: kem.secretKey,
-      x25519Pk: xk.publicKey,
-      x25519Sk: xk.secretKey,
-    };
   }
 
   private assertActive(): void {
@@ -905,38 +902,39 @@ export class StarPQCSession {
 }
 
 function computeHandshakeTranscriptHash(
+  kemId: string,
   roomId: string,
-  adminKemPk: Uint8Array,
-  adminX25519Pk: Uint8Array,
-  kemCt: Uint8Array,
-  guestX25519Pk: Uint8Array,
-  guestRatchetKemPk: Uint8Array,
-  guestRatchetX25519Pk: Uint8Array,
+  adminPk: Uint8Array,
+  ct: Uint8Array,
+  guestRatchetPk: Uint8Array,
 ): Uint8Array {
+  const kemIdBytes = utf8ToBytes(kemId);
   const roomBytes = utf8ToBytes(roomId);
   return hashSha512(
     concatBytes(
       utf8ToBytes('StarPQC-v1-Handshake'),
+      uint32BE(kemIdBytes.length),
+      kemIdBytes,
       uint32BE(roomBytes.length),
       roomBytes,
-      adminKemPk,
-      adminX25519Pk,
-      kemCt,
-      guestX25519Pk,
-      guestRatchetKemPk,
-      guestRatchetX25519Pk,
+      uint32BE(adminPk.length),
+      adminPk,
+      uint32BE(ct.length),
+      ct,
+      uint32BE(guestRatchetPk.length),
+      guestRatchetPk,
     ),
   );
 }
 
 function deriveHandshakeKeys(
-  ssKem: Uint8Array,
-  ssEcdh: Uint8Array,
+  ssHybrid: Uint8Array,
   psk: Uint8Array,
   transcriptHash: Uint8Array,
 ) {
-  // Hybrid combiner: breaks only if ML-KEM-1024 AND X25519 AND out-of-band PSK are all broken simultaneously.
-  const ikm = concatBytes(ssKem, ssEcdh, psk);
+  // Hybrid + PSK schedule: breaks only if HybridKEM (both PQ and classical primitives)
+  // AND out-of-band URL #fragment PSK are all compromised simultaneously.
+  const ikm = concatBytes(ssHybrid, psk);
   const masterRoot = hkdfSha512(ikm, transcriptHash, 'StarPQC-v1-MasterRoot', 32);
   zeroize(ikm);
 
@@ -963,51 +961,59 @@ function deriveHandshakeKeys(
 }
 
 function computeAdminRatchetMac(
+  kemId: string,
   ackMacKey: Uint8Array,
   transcriptHash: Uint8Array,
   keyId: number,
-  kemPk: Uint8Array,
-  x25519Pk: Uint8Array,
+  adminRatchetPk: Uint8Array,
 ): Uint8Array {
+  const kemIdBytes = utf8ToBytes(kemId);
   return hmacSha512(
     ackMacKey,
     concatBytes(
       utf8ToBytes('StarPQC-v1-AdminRatchetPub'),
+      uint32BE(kemIdBytes.length),
+      kemIdBytes,
       transcriptHash,
       uint32BE(keyId),
-      kemPk,
-      x25519Pk,
+      uint32BE(adminRatchetPk.length),
+      adminRatchetPk,
     ),
   );
 }
 
 function computeRatchetContextHash(
+  kemId: string,
   roomId: string,
   senderRole: ParticipantRole,
   newEpoch: number,
   targetKeyId: number,
-  kemCt: Uint8Array,
-  ephX25519Pk: Uint8Array,
+  targetPk: Uint8Array,
+  ct: Uint8Array,
   nextSenderKeyId: number,
-  nextSenderKemPk: Uint8Array,
-  nextSenderX25519Pk: Uint8Array,
+  nextSenderPk: Uint8Array,
 ): Uint8Array {
+  const kemIdBytes = utf8ToBytes(kemId);
   const roomBytes = utf8ToBytes(roomId);
   const roleBytes = utf8ToBytes(senderRole);
   return hashSha512(
     concatBytes(
       utf8ToBytes('StarPQC-v1-RatchetCtx'),
+      uint32BE(kemIdBytes.length),
+      kemIdBytes,
       uint32BE(roomBytes.length),
       roomBytes,
       uint32BE(roleBytes.length),
       roleBytes,
       uint32BE(newEpoch),
       uint32BE(targetKeyId),
-      kemCt,
-      ephX25519Pk,
+      uint32BE(targetPk.length),
+      targetPk,
+      uint32BE(ct.length),
+      ct,
       uint32BE(nextSenderKeyId),
-      nextSenderKemPk,
-      nextSenderX25519Pk,
+      uint32BE(nextSenderPk.length),
+      nextSenderPk,
     ),
   );
 }
@@ -1046,10 +1052,8 @@ function encodeEnvelopeAAD(
       utf8ToBytes('|R|'),
       uint32BE(r.tk),
       utf8ToBytes(r.ct),
-      utf8ToBytes(r.ep),
       uint32BE(r.nk),
       utf8ToBytes(r.np),
-      utf8ToBytes(r.nx),
     );
   }
   return concatBytes(...parts);
