@@ -13,6 +13,13 @@ import {
   type ColorMode,
   type ThemeId,
 } from '../theme/palettes';
+import {
+  copyTextToClipboard,
+  parseMessageEntities,
+  type EmailEntity,
+  type LinkEntity,
+  type NumberEntity,
+} from '../utils/messageEntities';
 import { BrandLogo } from './BrandLogo';
 import { OverlayScrollBox } from './FloatingScrollbar';
 import {
@@ -23,11 +30,13 @@ import {
   IconClose,
   IconCopy,
   IconDownload,
+  IconExternalLink,
   IconEyeOff,
   IconFile,
   IconFlame,
   IconImage,
   IconLock,
+  IconMail,
   IconMenu,
   IconMoon,
   IconPalette,
@@ -80,6 +89,8 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [lightbox, setLightbox] = useState<{ src: string; name: string } | null>(null);
+  const [pendingLink, setPendingLink] = useState<LinkEntity | null>(null);
+  const [pendingEmail, setPendingEmail] = useState<EmailEntity | null>(null);
 
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesInnerRef = useRef<HTMLDivElement | null>(null);
@@ -141,7 +152,22 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
     setCopiedLink(false);
     setConfirmExitOpen(false);
     setLightbox(null);
+    setPendingLink(null);
+    setPendingEmail(null);
   }, [snap.roomId]);
+
+  // Close entity / exit confirmation modals with Escape.
+  useEffect(() => {
+    if (!pendingLink && !pendingEmail && !confirmExitOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (pendingLink) setPendingLink(null);
+      else if (pendingEmail) setPendingEmail(null);
+      else if (confirmExitOpen) setConfirmExitOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingLink, pendingEmail, confirmExitOpen]);
 
   useEffect(() => {
     return () => {
@@ -640,7 +666,17 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
                                   <span className="msg-quote-text">{m.replyTo.excerpt}</span>
                                 </button>
                               )}
-                              <QFaceText segments={segments} burst={burstOnly} />
+                              <QFaceText
+                                segments={segments}
+                                burst={burstOnly}
+                                onLinkClick={(ent) => setPendingLink(ent)}
+                                onEmailClick={(ent) => setPendingEmail(ent)}
+                                onNumberClick={(ent) => {
+                                  void copyTextToClipboard(ent.value).then((ok) => {
+                                    onToast(ok ? `已复制：${ent.value}` : '复制失败');
+                                  });
+                                }}
+                              />
                             </div>
                             <button
                               type="button"
@@ -995,6 +1031,142 @@ export const ChatRoom: React.FC<ChatRoomProps> = ({
         </div>
       )}
 
+      {/* External Link Confirmation Dialog */}
+      {pendingLink && (
+        <div
+          className="sheet-backdrop"
+          style={{ alignItems: 'center', padding: 18 }}
+          onClick={() => setPendingLink(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="即将打开外部链接"
+        >
+          <div
+            className="m3e-card-elevated entity-dialog-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="entity-dialog-head">
+              <div className={`entity-dialog-icon ${pendingLink.protocol === 'http:' || pendingLink.isPunycode ? 'warn' : ''}`}>
+                <IconExternalLink size={20} />
+              </div>
+              <h3 className="entity-dialog-title">即将打开外部链接</h3>
+            </div>
+
+            <div className="entity-dialog-badges">
+              <span className="m3e-pill m3e-pill-surface mono">{pendingLink.host}</span>
+              <span className={`m3e-pill ${pendingLink.protocol === 'https:' ? 'm3e-pill-primary' : 'm3e-pill-danger'}`}>
+                {pendingLink.protocol === 'https:' ? 'HTTPS' : 'HTTP · 非加密'}
+              </span>
+              {pendingLink.isPunycode && (
+                <span className="m3e-pill m3e-pill-danger">Punycode 域名</span>
+              )}
+            </div>
+
+            <div className="entity-dialog-box mono">{pendingLink.href}</div>
+
+            <p className="subtitle" style={{ fontSize: '0.82rem', marginBottom: 18 }}>
+              目标页面不受当前加密会话保护，访问可能向外部站点暴露网络信息。
+            </p>
+
+            <div className="entity-dialog-actions">
+              <button
+                type="button"
+                className="m3e-btn m3e-btn-surface m3e-btn-sm"
+                onClick={() => setPendingLink(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="m3e-btn m3e-btn-tonal m3e-btn-sm"
+                onClick={() => {
+                  const target = pendingLink.href;
+                  setPendingLink(null);
+                  void copyTextToClipboard(target).then((ok) => {
+                    onToast(ok ? '已复制链接' : '复制失败');
+                  });
+                }}
+              >
+                <IconCopy size={14} />
+                复制链接
+              </button>
+              <button
+                type="button"
+                className="m3e-btn m3e-btn-primary m3e-btn-sm"
+                onClick={() => {
+                  const target = pendingLink.href;
+                  setPendingLink(null);
+                  window.open(target, '_blank', 'noopener,noreferrer');
+                }}
+              >
+                <IconExternalLink size={14} />
+                继续访问
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Email Action Dialog */}
+      {pendingEmail && (
+        <div
+          className="sheet-backdrop"
+          style={{ alignItems: 'center', padding: 18 }}
+          onClick={() => setPendingEmail(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="邮箱操作"
+        >
+          <div
+            className="m3e-card-elevated entity-dialog-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="entity-dialog-head">
+              <div className="entity-dialog-icon">
+                <IconMail size={20} />
+              </div>
+              <h3 className="entity-dialog-title">邮箱地址</h3>
+            </div>
+
+            <div className="entity-dialog-box mono">{pendingEmail.address}</div>
+
+            <div className="entity-dialog-actions">
+              <button
+                type="button"
+                className="m3e-btn m3e-btn-surface m3e-btn-sm"
+                onClick={() => setPendingEmail(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="m3e-btn m3e-btn-tonal m3e-btn-sm"
+                onClick={() => {
+                  const addr = pendingEmail.address;
+                  setPendingEmail(null);
+                  void copyTextToClipboard(addr).then((ok) => {
+                    onToast(ok ? '已复制邮箱' : '复制失败');
+                  });
+                }}
+              >
+                <IconCopy size={14} />
+                复制邮箱
+              </button>
+              <a
+                href={`mailto:${pendingEmail.address}`}
+                rel="noopener noreferrer"
+                className="m3e-btn m3e-btn-primary m3e-btn-sm"
+                style={{ textDecoration: 'none' }}
+                onClick={() => setPendingEmail(null)}
+              >
+                <IconMail size={14} />
+                发送邮件
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
       {lightbox && (
         <Lightbox src={lightbox.src} name={lightbox.name} onClose={() => setLightbox(null)} />
       )}
@@ -1017,25 +1189,91 @@ function formatTimeOfDay(ts: number): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-const QFaceText: React.FC<{ segments: ReturnType<typeof parseQFaceSegments>; burst: boolean }> = ({
-  segments,
-  burst,
-}) => (
+const QFaceText: React.FC<{
+  segments: ReturnType<typeof parseQFaceSegments>;
+  burst: boolean;
+  onLinkClick: (ent: LinkEntity) => void;
+  onEmailClick: (ent: EmailEntity) => void;
+  onNumberClick: (ent: NumberEntity) => void;
+}> = ({ segments, burst, onLinkClick, onEmailClick, onNumberClick }) => (
   <>
-    {segments.map((seg, i) =>
-      seg.type === 'qface' ? (
-        <img
-          key={`${seg.face.id}-${i}`}
-          src={seg.face.url}
-          alt={`[${seg.face.name}]`}
-          title={`${seg.face.name} (/${seg.face.code})`}
-          className={burst ? 'qface-msg-big' : 'qface-msg'}
-          draggable={false}
-        />
-      ) : (
-        <React.Fragment key={i}>{seg.value}</React.Fragment>
-      ),
-    )}
+    {segments.map((seg, i) => {
+      if (seg.type === 'qface') {
+        return (
+          <img
+            key={`${seg.face.id}-${i}`}
+            src={seg.face.url}
+            alt={`[${seg.face.name}]`}
+            title={`${seg.face.name} (/${seg.face.code})`}
+            className={burst ? 'qface-msg-big' : 'qface-msg'}
+            draggable={false}
+          />
+        );
+      }
+
+      const entities = parseMessageEntities(seg.value);
+      return (
+        <React.Fragment key={i}>
+          {entities.map((ent, j) => {
+            if (ent.type === 'text') {
+              return <React.Fragment key={j}>{ent.value}</React.Fragment>;
+            }
+            if (ent.type === 'link') {
+              return (
+                <button
+                  key={j}
+                  type="button"
+                  className="msg-entity msg-entity-link"
+                  title="点击查看或打开链接"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.getSelection()?.toString()) return;
+                    onLinkClick(ent);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {ent.raw}
+                </button>
+              );
+            }
+            if (ent.type === 'email') {
+              return (
+                <button
+                  key={j}
+                  type="button"
+                  className="msg-entity msg-entity-email"
+                  title="点击复制或发送邮件"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.getSelection()?.toString()) return;
+                    onEmailClick(ent);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {ent.raw}
+                </button>
+              );
+            }
+            return (
+              <button
+                key={j}
+                type="button"
+                className="msg-entity msg-entity-number"
+                title="点击复制"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (window.getSelection()?.toString()) return;
+                  onNumberClick(ent);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+              >
+                {ent.raw}
+              </button>
+            );
+          })}
+        </React.Fragment>
+      );
+    })}
   </>
 );
 

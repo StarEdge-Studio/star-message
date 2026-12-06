@@ -235,3 +235,18 @@ export const IconSmile: React.FC<IconProps> = ({ size = 18, className }) => (
     <path d="M8.5 14.5a4.2 4.2 0 0 0 7 0" />
   </svg>
 );
+
+export const IconExternalLink: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <path d="M14 5h5v5" />
+    <path d="M10 14 19 5" />
+    <path d="M19 14v3.5A1.5 1.5 0 0 1 17.5 19h-11A1.5 1.5 0 0 1 5 17.5v-11A1.5 1.5 0 0 1 6.5 5H10" />
+  </svg>
+);
+
+export const IconMail: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseProps(size, className)}>
+    <rect x="3.5" y="5.5" width="17" height="13" rx="2.5" />
+    <path d="m4.5 7 7.5 5.5L19.5 7" />
+  </svg>
+);
